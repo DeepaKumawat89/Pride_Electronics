@@ -36,8 +36,7 @@ const appCheckSiteKey = viteEnvironment.VITE_FIREBASE_APP_CHECK_SITE_KEY
 const appCheckDebugToken = viteEnvironment.VITE_FIREBASE_APP_CHECK_DEBUG_TOKEN
 const shouldInitializeAppCheck =
   typeof window !== 'undefined' &&
-  appCheckSiteKey &&
-  (!viteEnvironment.DEV || appCheckDebugToken)
+  appCheckSiteKey
 if (shouldInitializeAppCheck) {
   if (viteEnvironment.DEV && appCheckDebugToken) {
     self.FIREBASE_APPCHECK_DEBUG_TOKEN = appCheckDebugToken

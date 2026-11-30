@@ -37,10 +37,19 @@ const messageFor = (error, fallback) => {
 }
 
 export async function placeCustomerOrder(order) {
+  await userAuth.authStateReady()
+  const firebaseUser = userAuth.currentUser
+  if (!firebaseUser) throw new Error('Please sign in again to continue.')
   try {
+    // Resolve a valid Auth token before the App Check-protected callable so a
+    // restored browser session cannot race the checkout request.
+    await firebaseUser.getIdToken()
     const result = await createCashfreeOrderGateway({ order: { ...order, paymentMethod: 'Cashfree' } })
     return result.data
   } catch (error) {
+    if (error?.code === 'functions/unauthenticated' && userAuth.currentUser) {
+      throw new Error('This browser could not be verified for secure payment. Refresh the page and try again.')
+    }
     throw messageFor(error, 'Unable to place the order. Please try again.')
   }
 }
