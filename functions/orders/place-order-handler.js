@@ -84,6 +84,26 @@ async function placeOrderHandler(request) {
       throw new HttpsError('already-exists', 'This order has already been placed.')
     }
 
+    const activeCashfreeOrders = await transaction.get(
+      db.collection('orders')
+        .where('userId', '==', uid)
+        .where('status', '==', 'Pending')
+        .limit(2),
+    )
+    const otherActiveOrder = activeCashfreeOrders.docs.find((document) => {
+      const saved = document.data()
+      return document.id !== orderReference.id &&
+        saved.paymentMethod === 'Cashfree' &&
+        (String(saved.paymentStatus || '').toLowerCase() === 'pending' ||
+          saved.inventoryState === 'reserved')
+    })
+    if (otherActiveOrder) {
+      throw new HttpsError(
+        'failed-precondition',
+        'An existing Cashfree payment is still pending. Check or cancel that order before starting another checkout.',
+      )
+    }
+
     const productReferences = items.map((item) => db.doc(`products/${item.productId}`))
     const productDocuments = []
     for (const productReference of productReferences) {

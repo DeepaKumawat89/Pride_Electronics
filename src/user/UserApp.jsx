@@ -35,6 +35,7 @@ import {
 import { transitionAccountSession } from './utils/accountSession'
 import {
   getCashfreePaymentOutcome,
+  recoverPendingCashfreePayments,
   runCashfreeCheckout,
 } from './utils/cashfreeCheckout'
 import { initialInvoiceSettings } from '../data/invoice'
@@ -139,6 +140,7 @@ const LEGACY_PRODUCT_REVIEWS_SUFFIX = '-reviews'
 const ORDER_SUCCESS_SESSION_KEY = 'pride_last_successful_order'
 const INTENDED_ROUTE_SESSION_KEY = 'pride_intended_protected_route'
 const CHECKOUT_SELECTION_SESSION_KEY = 'pride_checkout_selection'
+const PENDING_CASHFREE_ORDER_STORAGE_KEY = 'pride_pending_cashfree_order'
 const CONTENT_PAGE_PATHS = {
   about: '/about-us',
   privacy: '/privacy-policy',
@@ -389,6 +391,7 @@ export default function UserApp({
   const accountSaveRevision = useRef(0)
   const productReturnSection = useRef(null)
   const finalizedPaidOrderIds = useRef(new Set())
+  const paymentRecoveryAttempts = useRef(new Set())
   const finalizePaidOrderLocallyRef = useRef(null)
   const productHistoryActive = useRef(false)
   const productsHistoryActive = useRef(false)
@@ -475,6 +478,58 @@ export default function UserApp({
     sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
   }, [localOrders, successfulOrder])
 
+  useEffect(() => {
+    if (!user?.uid || !localOrders.length) return undefined
+    let active = true
+    const providerOrderId = new URLSearchParams(window.location.search).get('order_id')
+    let rememberedPayment = null
+    try {
+      rememberedPayment = JSON.parse(
+        localStorage.getItem(PENDING_CASHFREE_ORDER_STORAGE_KEY) || 'null',
+      )
+    } catch {
+      rememberedPayment = null
+    }
+    const redirectedOrder = providerOrderId
+      ? localOrders.find((order) => order.cashfreeOrderId === providerOrderId)
+      : rememberedPayment?.uid === user.uid
+        ? localOrders.find((order) => order.id === rememberedPayment.orderId)
+        : null
+    if (redirectedOrder) {
+      setSuccessfulOrder(redirectedOrder)
+      sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(redirectedOrder))
+      if (String(redirectedOrder.status || '').toLowerCase() !== 'pending') {
+        localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+      }
+    }
+    recoverPendingCashfreePayments({
+      orders: localOrders,
+      verifyPayment: verifyCustomerCashfreePayment,
+      attemptedKeys: paymentRecoveryAttempts.current,
+    }).then((recoveredOrders) => {
+      if (!active || !recoveredOrders.length) return
+      const recoveredById = new Map(recoveredOrders.map((order) => [order.id, order]))
+      recoveredOrders.forEach((order) => finalizePaidOrderLocallyRef.current?.(order))
+      recoveredOrders.forEach((order) => {
+        if (String(order.status || '').toLowerCase() !== 'pending') {
+          localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+        }
+      })
+      setOrders((current) => current.map((order) =>
+        recoveredById.get(order.id) || order,
+      ))
+      setSuccessfulOrder((current) => {
+        const recovered = current?.id ? recoveredById.get(current.id) : null
+        if (recovered) {
+          sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(recovered))
+          return recovered
+        }
+        return current
+      })
+    })
+    return () => { active = false }
+  }, [user?.uid, localOrders])
+
   const rememberIntendedRoute = (path) => {
     const route = getProtectedRoute(path)
     if (route) sessionStorage.setItem(INTENDED_ROUTE_SESSION_KEY, route.path)
@@ -491,6 +546,7 @@ export default function UserApp({
     pendingAccountSnapshot.current = ''
     accountSaveRevision.current += 1
     activeUserUid.current = null
+    paymentRecoveryAttempts.current.clear()
     sessionStorage.removeItem(ORDER_SUCCESS_SESSION_KEY)
     sessionStorage.removeItem(CHECKOUT_SELECTION_SESSION_KEY)
     setOrders([])
@@ -2001,9 +2057,17 @@ export default function UserApp({
         return cashfree.checkout({ paymentSessionId, redirectTarget: '_modal' })
       },
       verifyPayment: verifyCustomerCashfreePayment,
+      onOrderCreated: (pendingOrder) => {
+        localStorage.setItem(PENDING_CASHFREE_ORDER_STORAGE_KEY, JSON.stringify({
+          uid: user?.uid || '',
+          orderId: pendingOrder.id,
+        }))
+      },
     })
     const savedOrder = paymentAttempt.order
-    sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
+    if (String(savedOrder.status || '').toLowerCase() !== 'pending') {
+      localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+    }
     finalizePaidOrderLocally(savedOrder)
     setOrders((current) =>
       current.some((item) => item.id === savedOrder.id)
@@ -2050,6 +2114,16 @@ export default function UserApp({
         setOrders((current) =>
           current.map((item) => (item.id === orderId ? savedOrder : item)),
         )
+      }
+      try {
+        const remembered = JSON.parse(
+          localStorage.getItem(PENDING_CASHFREE_ORDER_STORAGE_KEY) || 'null',
+        )
+        if (remembered?.orderId === orderId) {
+          localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+        }
+      } catch {
+        localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
       }
       notify(`Order ${getOrderDisplayId(savedOrder || order)} cancelled successfully`)
       return true

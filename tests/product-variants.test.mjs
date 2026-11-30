@@ -7,10 +7,7 @@ import {
   productForVariant,
   variantCartKey,
 } from '../src/utils/productVariants.js'
-import {
-  reserveOrderStock,
-  transitionOrderInventory,
-} from '../src/admin/utils/inventory.js'
+import { protectProductInventory } from '../src/admin/utils/productInventoryProtection.js'
 import { matchesProductQuery } from '../src/user/utils/productSearch.js'
 
 const product = {
@@ -67,7 +64,6 @@ test('selected variant produces an effective product without changing the base p
   assert.equal(product.price, 999)
   assert.equal(product.variants[0].stock, 5)
 })
-
 test('variant availability and cart identity are scoped per variant', () => {
   assert.equal(getProductAvailableStock(product), 7)
   assert.equal(variantCartKey(product.id, 'm12'), 'sensor-1::m12')
@@ -102,27 +98,45 @@ test('storefront search finds base and variant-specific product data', () => {
   assert.equal(matchesProductQuery(product, 'nonexistent variant'), false)
 })
 
-test('order inventory reserves and fulfills only the selected variant', () => {
-  const order = {
-    id: 'order-1',
-    inventoryState: 'reserved',
-    items: [{ productId: product.id, variantId: 'm12', qty: 2 }],
+test('product editor inventory protection preserves reservations and rejects stale writes', () => {
+  const existing = {
+    stock: 8,
+    reservedStock: 3,
+    updatedAt: '2026-11-30T10:05:00.000Z',
+    variants: [
+      { id: 'a', name: 'A', stock: 5, reservedStock: 2 },
+      { id: 'b', name: 'B', stock: 3, reservedStock: 1 },
+    ],
   }
-  const reserved = reserveOrderStock([product], order, '2026-08-28T10:00:00.000Z')
-  assert.equal(reserved.products[0].variants[0].reservedStock, 3)
-  assert.equal(reserved.products[0].variants[1].reservedStock, 0)
-  assert.equal(reserved.products[0].reservedStock, 3)
-  assert.equal(reserved.history[0].variantId, 'm12')
-
-  const fulfilled = transitionOrderInventory(
-    reserved.products,
-    order,
-    'Shipped',
-    '',
-    '2026-08-28T11:00:00.000Z',
-  )
-  assert.equal(fulfilled.products[0].variants[0].stock, 3)
-  assert.equal(fulfilled.products[0].variants[0].reservedStock, 1)
-  assert.equal(fulfilled.products[0].variants[1].stock, 3)
-  assert.equal(fulfilled.products[0].stock, 6)
+  assert.throws(() => protectProductInventory(existing, {
+    ...existing,
+    stock: 9,
+    updatedAt: '2026-11-30T10:00:00.000Z',
+  }), /Inventory changed/)
+  assert.throws(() => protectProductInventory(existing, {
+    ...existing,
+    variants: [
+      { id: 'a', name: 'A updated', stock: 6, reservedStock: 0 },
+      { id: 'b', name: 'B', stock: 3, reservedStock: 0 },
+    ],
+  }), /cannot be changed while this product has reserved stock/)
+  const saved = protectProductInventory({
+    ...existing,
+    reservedStock: 0,
+    variants: existing.variants.map((variant) => ({ ...variant, reservedStock: 0 })),
+  }, {
+    ...existing,
+    reservedStock: 0,
+    variants: existing.variants.map((variant) => ({
+      ...variant,
+      stock: variant.stock + 1,
+      reservedStock: 0,
+    })),
+  })
+  assert.equal(saved.stock, 10)
+  assert.equal(saved.reservedStock, 0)
+  assert.throws(() => protectProductInventory(existing, {
+    ...existing,
+    variants: [{ id: 'a', stock: 5 }],
+  }), /reserved stock/)
 })

@@ -1271,7 +1271,7 @@ function OrderCard({ order, onSelect }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <StatusBadge value={order.paymentStatus || 'Paid'} kind="payment" />
+          <StatusBadge value={order.paymentStatus || 'Pending'} kind="payment" />
           <StatusBadge value={order.status} />
         </div>
       </div>
@@ -1352,9 +1352,18 @@ function OrderCard({ order, onSelect }) {
 }
 
 function StatusBadge({ value, kind }) {
+  const normalizedValue = String(value || '').trim().toLowerCase()
   const color =
     kind === 'payment'
-      ? 'bg-emerald-50 text-emerald-700'
+      ? ['paid', 'successful', 'captured'].includes(normalizedValue)
+        ? 'bg-emerald-50 text-emerald-700'
+        : ['failed', 'cancelled', 'refund action required', 'refund failed'].includes(normalizedValue)
+          ? 'bg-red-50 text-red-600'
+          : normalizedValue === 'refunded'
+            ? 'bg-violet-50 text-violet-700'
+            : normalizedValue === 'partially refunded'
+              ? 'bg-sky-50 text-sky-700'
+              : 'bg-amber-50 text-amber-700'
       : value === 'Delivered'
         ? 'bg-[#e4f1e7] text-[#366643]'
         : value === 'Cancelled'

@@ -47,6 +47,7 @@ export default function AdminApp({
   onUpdateProduct,
   onDeleteProduct,
   onAdjustStock,
+  onAuditRefundInventory,
   onUpdateOrderStatus,
   onRequestCashfreeRefund,
   onUpdateReturn,
@@ -230,6 +231,7 @@ export default function AdminApp({
           orders={orders}
           refunds={refunds}
           searchQuery={searchQuery}
+          onAuditRefundInventory={onAuditRefundInventory}
         />
       )}
 

@@ -8,9 +8,7 @@ import { initialInvoiceSettings } from './data/invoice'
 import { initialAdminSettings } from './data/adminSettings'
 import {
   adjustProductStock,
-  transitionOrderInventory,
 } from './admin/utils/inventory'
-import { createRefundRecord } from './admin/utils/payments'
 import {
   transitionReturnRequest,
 } from './admin/utils/returns'
@@ -60,6 +58,9 @@ import {
   updateCustomerAccountStatus,
   updateInvoiceSettings as saveInvoiceSettings,
   requestCashfreeRefund,
+  updateOrderStatus as updateAdminOrderStatus,
+  adjustInventory as adjustAdminInventory,
+  auditRefundInventory as auditAdminRefundInventory,
 } from './firebase/adminData'
 import {
   categoryForProduct,
@@ -71,7 +72,6 @@ import {
   subcategoryForProduct,
 } from './utils/catalogTaxonomy'
 import { productForStorefront } from './utils/productVariants'
-import { createOrderMoment } from './utils/orderTimestamps'
 
 const AdminApp = lazy(() => import('./admin/AdminApp.jsx'))
 
@@ -754,22 +754,15 @@ function App() {
           },
         )
       } else {
-        const result = adjustProductStock(
-          updatedProducts,
-          productFields.id,
-          {
-            type: 'adjust',
-            quantity: requestedStock,
-            note: 'Stock updated from product editor',
-          },
+        await saveProduct(
+          updatedProducts.find((product) => product.id === productFields.id),
         )
-        const productToSave = result.products.find(
-          (product) => product.id === productFields.id,
-        )
-        savedProduct = await saveProduct(productToSave)
-        void saveRecords('inventoryHistory', result.history).catch((error) =>
-          setProductsError(error.message || 'Unable to save inventory history.'),
-        )
+        const inventoryResult = await adjustAdminInventory(productFields.id, {
+          type: 'adjust',
+          quantity: requestedStock,
+          note: 'Stock updated from product editor',
+        })
+        savedProduct = inventoryResult.product
       }
       setProductsList((current) =>
         current.map((product) =>
@@ -827,17 +820,6 @@ function App() {
   const handleUpdateOrderStatus = async (orderId, newStatus, options = {}) => {
     const order = ordersList.find((item) => item.id === orderId)
     if (!order) return
-    const paymentIsConfirmed = ['paid', 'successful', 'captured'].includes(
-      String(order.paymentStatus || '').toLowerCase(),
-    )
-    if (
-      order.paymentMethod === 'Cashfree' &&
-      !paymentIsConfirmed &&
-      ['Confirmed', 'Processing', 'Packed', 'Shipped', 'Out for Delivery', 'Delivered'].includes(newStatus)
-    ) {
-      setProductsError('This Cashfree order cannot move to fulfillment until payment is verified.')
-      return
-    }
     if (newStatus === 'Refunded' && order.paymentMethod === 'Cashfree') {
       try {
         await requestCashfreeRefund(orderId)
@@ -847,63 +829,27 @@ function App() {
       }
       return
     }
-    const transition = transitionOrderInventory(
-      productsList,
-      order,
-      newStatus,
-      options.returnDisposition,
-    )
-    setProductsList(transition.products)
-    void saveProducts(
-      getChangedProducts(productsList, transition.products),
-    ).catch((error) =>
-      setProductsError(error.message || 'Unable to update Firestore inventory.'),
-    )
-    if (newStatus === 'Refunded') {
-      const refund = createRefundRecord(order)
-      if (!refundsList.some((item) => item.orderId === orderId)) {
-        setRefundsList((current) => [refund, ...current])
-        void saveRecord('refunds', refund).catch((error) =>
-          setProductsError(error.message || 'Unable to save refund record.'),
-        )
+    try {
+      const result = await updateAdminOrderStatus(orderId, newStatus, options)
+      if (result?.order) {
+        setOrdersList((current) => current.map((item) =>
+          item.id === orderId ? result.order : item,
+        ))
       }
+      if (result?.products?.length) {
+        const changedProducts = new Map(
+          result.products.map((product) => [String(product.id), product]),
+        )
+        setProductsList((current) => current.map((product) =>
+          changedProducts.get(String(product.id)) || product,
+        ))
+      }
+      setProductsError('')
+      return result?.order
+    } catch (error) {
+      setProductsError(error.message || 'Unable to update the order securely.')
+      return null
     }
-    const history = [...transition.history].reverse()
-    void saveRecords('inventoryHistory', history).catch((error) =>
-      setProductsError(error.message || 'Unable to save inventory history.'),
-    )
-    const statusChanged = order.status !== newStatus
-    const updatedAt = new Date()
-    const statusMoment = createOrderMoment(updatedAt)
-    const updatedOrder = {
-      ...order,
-      status: newStatus,
-      inventoryState: transition.inventoryState,
-      returnDisposition: options.returnDisposition || order.returnDisposition,
-      trackingId:
-        options.trackingId === undefined ? order.trackingId : options.trackingId,
-      courier: options.courier === undefined ? order.courier : options.courier,
-      paymentStatus:
-        newStatus === 'Refunded'
-          ? 'Refunded'
-          : options.paymentStatus || order.paymentStatus,
-      updatedAt: statusMoment.timestamp,
-      statusHistory: statusChanged
-        ? [
-            ...(order.statusHistory || []),
-            {
-              status: newStatus,
-              ...statusMoment,
-            },
-          ]
-        : order.statusHistory,
-    }
-    setOrdersList((current) =>
-      current.map((item) => (item.id === orderId ? updatedOrder : item)),
-    )
-    void saveRecord('orders', updatedOrder, { merge: true }).catch((error) =>
-      setProductsError(error.message || 'Unable to update the order.'),
-    )
   }
 
   const handleCreateReturnRequest = createCustomerReturn
@@ -1148,14 +1094,20 @@ function App() {
   }
 
   const handleAdjustStock = async (productId, adjustment) => {
-    const result = adjustProductStock(productsList, productId, adjustment)
-    if (result.error) return result.error
-    const product = result.products.find((item) => item.id === productId)
-    await saveProduct(product)
-    setProductsList(result.products)
-    await saveRecords('inventoryHistory', result.history)
-    return ''
+    try {
+      const result = await adjustAdminInventory(productId, adjustment)
+      if (result?.product) {
+        setProductsList((current) => current.map((product) =>
+          product.id === productId ? result.product : product,
+        ))
+      }
+      return ''
+    } catch (error) {
+      return error.message || 'Unable to save the stock adjustment.'
+    }
   }
+
+  const handleAuditRefundInventory = () => auditAdminRefundInventory(100)
 
   const configuredFeaturedProductIds = (
     marketingSettings.featuredProductIds || []
@@ -1292,6 +1244,7 @@ function App() {
             onUpdateProduct={handleUpdateProduct}
             onDeleteProduct={handleDeleteProduct}
             onAdjustStock={handleAdjustStock}
+            onAuditRefundInventory={handleAuditRefundInventory}
             onUpdateOrderStatus={handleUpdateOrderStatus}
             onRequestCashfreeRefund={handleRequestCashfreeRefund}
             onUpdateReturn={handleUpdateReturn}

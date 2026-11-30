@@ -28,6 +28,16 @@ async function requestCashfreeRefundHandler(request) {
 
   const paymentId = String(request.data?.paymentId || order.transactionId || '')
   if (!paymentId) throw new HttpsError('failed-precondition', 'A verified Cashfree payment is required.')
+  if (
+    paymentId === order.transactionId &&
+    order.inventoryState === 'fulfilled' &&
+    order.status !== 'Returned'
+  ) {
+    throw new HttpsError(
+      'failed-precondition',
+      'Complete the return inspection before refunding a shipped order.',
+    )
+  }
 
   let verifiedPayments
   try {
@@ -51,6 +61,12 @@ async function requestCashfreeRefundHandler(request) {
   try {
     return await requestVerifiedCashfreeRefund(orderReference, order, verifiedCharge)
   } catch (error) {
+    if (error.code === 'refund-return-required') {
+      throw new HttpsError(
+        'failed-precondition',
+        'Complete the return inspection before refunding a shipped order.',
+      )
+    }
     console.error('Cashfree admin refund requires reconciliation', {
       orderId: orderDocument.id,
       reason: String(error.message || 'refund_reconciliation_failed').slice(0, 120),

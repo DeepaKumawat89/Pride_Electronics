@@ -1,6 +1,7 @@
 const paidStatuses = new Set(['paid', 'successful', 'captured'])
 const failedStatuses = new Set(['failed', 'cancelled', 'user_dropped'])
 const refundedStatuses = new Set(['refunded'])
+const partiallyRefundedStatuses = new Set(['partially refunded'])
 const refundPendingStatuses = new Set(['refund pending', 'refund processing'])
 const refundActionStatuses = new Set(['refund action required', 'refund failed'])
 
@@ -21,6 +22,7 @@ export function getCashfreePaymentOutcome(order = {}) {
   if (refundActionStatuses.has(paymentStatus)) return 'refund_action_required'
   if (refundPendingStatuses.has(paymentStatus)) return 'refund_pending'
   if (refundedStatuses.has(paymentStatus)) return 'refunded'
+  if (partiallyRefundedStatuses.has(paymentStatus)) return 'partially_refunded'
   if (paidStatuses.has(paymentStatus)) {
     return orderStatus === 'cancelled' || order.inventoryState === 'released'
       ? 'refund_pending'
@@ -30,11 +32,46 @@ export function getCashfreePaymentOutcome(order = {}) {
   return 'pending'
 }
 
+export async function recoverPendingCashfreePayments({
+  orders = [],
+  verifyPayment,
+  attemptedKeys = new Set(),
+  limit = 10,
+}) {
+  const candidates = orders.filter((order) =>
+    order?.id &&
+    order.paymentMethod === 'Cashfree' &&
+    order.cashfreeOrderId &&
+    String(order.paymentStatus || '').trim().toLowerCase() === 'pending' &&
+    String(order.status || '').trim().toLowerCase() === 'pending'
+  ).slice(0, limit)
+  const recovered = []
+  for (const order of candidates) {
+    const attemptKey = [
+      order.id,
+      order.cashfreeOrderId,
+      order.paymentStatus,
+      order.updatedAt || order.paymentExpiresAt || '',
+    ].join(':')
+    if (attemptedKeys.has(attemptKey)) continue
+    attemptedKeys.add(attemptKey)
+    try {
+      const result = await verifyPayment(order.id)
+      if (result?.order) recovered.push(result.order)
+    } catch {
+      // Recovery is best-effort. The scheduled backend reconciliation and the
+      // explicit status action remain available when the network is offline.
+    }
+  }
+  return recovered
+}
+
 export async function runCashfreeCheckout({
   order,
   createOrder,
   openCheckout,
   verifyPayment,
+  onOrderCreated,
   orderCreationTimeoutMs = 30000,
   verificationTimeoutMs = 30000,
 }) {
@@ -45,6 +82,7 @@ export async function runCashfreeCheckout({
   )
   const savedOrder = created?.order || created
   if (!savedOrder?.id) throw new Error('The pending Cashfree order could not be recovered.')
+  await onOrderCreated?.(savedOrder)
 
   let checkoutError = null
   if (created?.paymentSessionId) {

@@ -5,6 +5,7 @@ import Module from 'node:module'
 import { test } from 'node:test'
 import {
   getCashfreePaymentOutcome,
+  recoverPendingCashfreePayments,
   runCashfreeCheckout,
 } from '../src/user/utils/cashfreeCheckout.js'
 
@@ -74,6 +75,40 @@ function createMemoryFirestore(seed = {}) {
     },
   }
   return { db, documents }
+}
+
+function loadRefundService(memory) {
+  return loadWithMocks('../functions/payments/cashfree-refund-service.js', {
+    '../shared/core': {
+      db: memory.db,
+      cleanObject: (value) => structuredClone(value || {}),
+      indiaOrderMoment: () => ({ date: '2026-01-01', time: '12:00' }),
+      normalizeOrderItems: (items) => items.map((item) => ({
+        productId: String(item.productId),
+        ...(item.variantId ? { variantId: String(item.variantId) } : {}),
+        qty: Number(item.qty || item.quantity),
+      })),
+      inventoryForItem: (product, item) => item.variantId
+        ? product.variants?.find((variant) => String(variant.id) === String(item.variantId)) || null
+        : product,
+      syncVariantReservedStock: (product) => {
+        if (Array.isArray(product.variants) && product.variants.length) {
+          product.reservedStock = product.variants.reduce(
+            (sum, variant) => sum + Number(variant.reservedStock || 0),
+            0,
+          )
+        }
+        return product
+      },
+      inventoryUpdateFor: (product, updatedAt) => (
+        Array.isArray(product.variants) && product.variants.length
+          ? { variants: product.variants, reservedStock: product.reservedStock, updatedAt }
+          : { reservedStock: product.reservedStock, updatedAt }
+      ),
+    },
+    './cashfree-secrets': {},
+    './cashfree-api': {},
+  })
 }
 
 function makeWebhookRequest(payload, { validSignature = true } = {}) {
@@ -166,6 +201,36 @@ test('Cashfree checkout confirms only the server-reconciled paid state', async (
   assert.equal(result.order.status, 'Confirmed')
 })
 
+test('interrupted pending payments are recovered through backend verification once per state', async () => {
+  const attempts = new Set()
+  let calls = 0
+  const orders = [{
+    id: 'order-recovery',
+    status: 'Pending',
+    paymentStatus: 'Pending',
+    paymentMethod: 'Cashfree',
+    cashfreeOrderId: 'provider-recovery',
+    updatedAt: '2026-11-30T10:00:00.000Z',
+  }]
+  const verifyPayment = async (orderId) => {
+    calls += 1
+    return { order: { ...orders[0], id: orderId, status: 'Confirmed', paymentStatus: 'Paid' } }
+  }
+  const first = await recoverPendingCashfreePayments({
+    orders,
+    verifyPayment,
+    attemptedKeys: attempts,
+  })
+  const repeated = await recoverPendingCashfreePayments({
+    orders,
+    verifyPayment,
+    attemptedKeys: attempts,
+  })
+  assert.equal(calls, 1)
+  assert.equal(first[0].paymentStatus, 'Paid')
+  assert.deepEqual(repeated, [])
+})
+
 test('Cashfree modal failure still reconciles a payment that may have been charged', async () => {
   let verificationCalls = 0
   const result = await runCashfreeCheckout({
@@ -211,6 +276,7 @@ test('Cashfree failed and user-dropped payments are never presented as successfu
   assert.equal(getCashfreePaymentOutcome({ paymentStatus: 'Cancelled' }), 'failed')
   assert.equal(getCashfreePaymentOutcome({ paymentStatus: 'Pending' }), 'pending')
   assert.equal(getCashfreePaymentOutcome({ paymentStatus: 'Refunded', status: 'Refunded' }), 'refunded')
+  assert.equal(getCashfreePaymentOutcome({ paymentStatus: 'Partially Refunded' }), 'partially_refunded')
   assert.equal(getCashfreePaymentOutcome({ paymentStatus: 'Paid', status: 'Cancelled' }), 'refund_pending')
 })
 
@@ -611,6 +677,215 @@ test('Cashfree refund retries reconcile provider state before creating a second 
   assert.match(createRequest.idempotencyKey, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}$/)
 })
 
+test('a primary refund cannot race past shipment before return inspection', async () => {
+  const memory = createMemoryFirestore({
+    'orders/order-shipped-refund': {
+      status: 'Shipped',
+      paymentStatus: 'Paid',
+      paymentMethod: 'Cashfree',
+      cashfreeOrderId: 'provider-order-shipped',
+      transactionId: 'cf-pay-shipped',
+      totalPaise: 10000,
+      inventoryState: 'fulfilled',
+    },
+  })
+  const refunds = loadRefundService(memory)
+  const orderReference = memory.db.doc('orders/order-shipped-refund')
+  await assert.rejects(
+    refunds.requestVerifiedCashfreeRefund(
+      orderReference,
+      memory.documents.get('orders/order-shipped-refund'),
+      {
+        cf_payment_id: 'cf-pay-shipped',
+        payment_status: 'SUCCESS',
+        payment_amount: 100,
+        payment_currency: 'INR',
+      },
+    ),
+    (error) => error.code === 'refund-return-required',
+  )
+  assert.equal(
+    [...memory.documents.keys()].some((path) => path.startsWith('refunds/')),
+    false,
+  )
+  assert.equal(memory.documents.get('orders/order-shipped-refund').paymentStatus, 'Paid')
+})
+
+test('a full pre-shipment refund releases reserved inventory exactly once', async () => {
+  const memory = createMemoryFirestore({
+    'refunds/refund-inventory': {
+      orderId: 'order-inventory',
+      paymentId: 'cf-pay-inventory',
+      amountPaise: 10000,
+      providerStatus: 'PROCESSING',
+      status: 'Processing',
+    },
+    'orders/order-inventory': {
+      status: 'Confirmed',
+      paymentStatus: 'Refund Pending',
+      transactionId: 'cf-pay-inventory',
+      totalPaise: 10000,
+      inventoryState: 'reserved',
+      items: [{ productId: 'product-1', qty: 2 }],
+    },
+    'products/product-1': {
+      name: 'Test product',
+      sku: 'PC-TEST',
+      stock: 10,
+      reservedStock: 2,
+    },
+    'couponUsages/coupon-1_user-1': { count: 1, reservedCount: 0 },
+  })
+  const refunds = loadRefundService(memory)
+  const refundReference = memory.db.doc('refunds/refund-inventory')
+  const args = {
+    refundReference,
+    providerRefundId: 'cf-refund-inventory',
+    providerStatus: 'SUCCESS',
+  }
+
+  await refunds.applyCashfreeRefundStatus(args)
+  await refunds.applyCashfreeRefundStatus(args)
+
+  assert.equal(memory.documents.get('products/product-1').stock, 10)
+  assert.equal(memory.documents.get('products/product-1').reservedStock, 0)
+  assert.equal(memory.documents.get('orders/order-inventory').inventoryState, 'released')
+  assert.equal(memory.documents.get('orders/order-inventory').paymentStatus, 'Refunded')
+  assert.equal(memory.documents.get('refunds/refund-inventory').inventoryReconciliation, 'released')
+  assert.equal(memory.documents.get('couponUsages/coupon-1_user-1').count, 1)
+  assert.equal(
+    [...memory.documents.keys()].filter((key) => key.startsWith('inventoryHistory/')).length,
+    1,
+  )
+})
+
+test('partial and post-shipment refunds do not release or restore inventory', async () => {
+  const partialMemory = createMemoryFirestore({
+    'refunds/refund-partial': {
+      orderId: 'order-partial',
+      paymentId: 'cf-pay-partial',
+      amountPaise: 5000,
+      providerStatus: 'PROCESSING',
+    },
+    'orders/order-partial': {
+      status: 'Confirmed',
+      paymentStatus: 'Refund Pending',
+      transactionId: 'cf-pay-partial',
+      totalPaise: 10000,
+      inventoryState: 'reserved',
+      items: [{ productId: 'product-partial', qty: 1 }],
+    },
+    'products/product-partial': { stock: 10, reservedStock: 1 },
+  })
+  await loadRefundService(partialMemory).applyCashfreeRefundStatus({
+    refundReference: partialMemory.db.doc('refunds/refund-partial'),
+    providerRefundId: 'cf-refund-partial',
+    providerStatus: 'SUCCESS',
+  })
+  assert.equal(partialMemory.documents.get('products/product-partial').reservedStock, 1)
+  assert.equal(partialMemory.documents.get('orders/order-partial').inventoryState, 'reserved')
+  assert.equal(partialMemory.documents.get('orders/order-partial').status, 'Confirmed')
+  assert.equal(partialMemory.documents.get('orders/order-partial').paymentStatus, 'Partially Refunded')
+
+  const shippedMemory = createMemoryFirestore({
+    'refunds/refund-shipped': {
+      orderId: 'order-shipped',
+      paymentId: 'cf-pay-shipped',
+      amountPaise: 10000,
+      providerStatus: 'PROCESSING',
+    },
+    'orders/order-shipped': {
+      status: 'Shipped',
+      paymentStatus: 'Refund Pending',
+      transactionId: 'cf-pay-shipped',
+      totalPaise: 10000,
+      inventoryState: 'fulfilled',
+      items: [{ productId: 'product-shipped', qty: 2 }],
+    },
+    'products/product-shipped': { stock: 8, reservedStock: 0 },
+  })
+  await loadRefundService(shippedMemory).applyCashfreeRefundStatus({
+    refundReference: shippedMemory.db.doc('refunds/refund-shipped'),
+    providerRefundId: 'cf-refund-shipped',
+    providerStatus: 'SUCCESS',
+  })
+  assert.equal(shippedMemory.documents.get('products/product-shipped').stock, 8)
+  assert.equal(shippedMemory.documents.get('products/product-shipped').reservedStock, 0)
+  assert.equal(shippedMemory.documents.get('orders/order-shipped').inventoryState, 'fulfilled')
+  assert.equal(
+    [...shippedMemory.documents.keys()].filter((key) => key.startsWith('inventoryHistory/')).length,
+    0,
+  )
+})
+
+test('pending and failed refunds keep pre-shipment inventory reserved', async () => {
+  const memory = createMemoryFirestore({
+    'refunds/refund-failed': {
+      orderId: 'order-failed-refund',
+      paymentId: 'cf-pay-failed-refund',
+      amountPaise: 10000,
+      providerStatus: 'PROCESSING',
+    },
+    'orders/order-failed-refund': {
+      status: 'Confirmed',
+      paymentStatus: 'Refund Pending',
+      transactionId: 'cf-pay-failed-refund',
+      totalPaise: 10000,
+      inventoryState: 'reserved',
+      items: [{ productId: 'product-failed-refund', qty: 1 }],
+    },
+    'products/product-failed-refund': { stock: 10, reservedStock: 1 },
+  })
+  const refunds = loadRefundService(memory)
+  const refundReference = memory.db.doc('refunds/refund-failed')
+  await refunds.applyCashfreeRefundStatus({
+    refundReference,
+    providerRefundId: 'cf-refund-failed',
+    providerStatus: 'PENDING',
+  })
+  assert.equal(memory.documents.get('products/product-failed-refund').reservedStock, 1)
+  assert.equal(memory.documents.get('refunds/refund-failed').inventoryReconciliation, 'pending')
+
+  await refunds.applyCashfreeRefundStatus({
+    refundReference,
+    providerRefundId: 'cf-refund-failed',
+    providerStatus: 'FAILED',
+  })
+  assert.equal(memory.documents.get('products/product-failed-refund').reservedStock, 1)
+  assert.equal(memory.documents.get('orders/order-failed-refund').inventoryState, 'reserved')
+  assert.equal(memory.documents.get('orders/order-failed-refund').paymentStatus, 'Refund Action Required')
+  assert.equal(memory.documents.get('refunds/refund-failed').inventoryReconciliation, 'not-released')
+})
+
+test('a duplicate-payment refund does not change the primary order inventory', async () => {
+  const memory = createMemoryFirestore({
+    'refunds/refund-duplicate-payment': {
+      orderId: 'order-duplicate-payment',
+      paymentId: 'cf-pay-extra',
+      amountPaise: 10000,
+      providerStatus: 'PROCESSING',
+    },
+    'orders/order-duplicate-payment': {
+      status: 'Confirmed',
+      paymentStatus: 'Paid',
+      transactionId: 'cf-pay-primary',
+      totalPaise: 10000,
+      inventoryState: 'reserved',
+      items: [{ productId: 'product-duplicate-payment', qty: 1 }],
+    },
+    'products/product-duplicate-payment': { stock: 10, reservedStock: 1 },
+  })
+  await loadRefundService(memory).applyCashfreeRefundStatus({
+    refundReference: memory.db.doc('refunds/refund-duplicate-payment'),
+    providerRefundId: 'cf-refund-duplicate-payment',
+    providerStatus: 'SUCCESS',
+  })
+  assert.equal(memory.documents.get('orders/order-duplicate-payment').paymentStatus, 'Paid')
+  assert.equal(memory.documents.get('orders/order-duplicate-payment').inventoryState, 'reserved')
+  assert.equal(memory.documents.get('products/product-duplicate-payment').reservedStock, 1)
+  assert.equal(memory.documents.get('refunds/refund-duplicate-payment').refundScope, 'secondary-payment')
+})
+
 test('Cashfree refund reconciliation cannot regress a successful refund to failed', async () => {
   const memory = createMemoryFirestore({
     'refunds/refund-1': {
@@ -618,6 +893,7 @@ test('Cashfree refund reconciliation cannot regress a successful refund to faile
       paymentId: 'cf-pay-refund',
       refundId: 'merchant-refund-1',
       providerRefundId: 'cf-refund-1',
+      amountPaise: 10000,
       providerStatus: 'PENDING_APPROVAL',
       status: 'Processing',
     },
@@ -625,6 +901,7 @@ test('Cashfree refund reconciliation cannot regress a successful refund to faile
       status: 'Confirmed',
       paymentStatus: 'Refund Pending',
       transactionId: 'cf-pay-refund',
+      totalPaise: 10000,
     },
   })
   const refunds = loadWithMocks('../functions/payments/cashfree-refund-service.js', {

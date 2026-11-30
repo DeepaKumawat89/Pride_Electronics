@@ -1,7 +1,12 @@
 const { createHash } = require('node:crypto')
 const {
   db,
+  cleanObject,
   indiaOrderMoment,
+  normalizeOrderItems,
+  inventoryForItem,
+  syncVariantReservedStock,
+  inventoryUpdateFor,
 } = require('../shared/core')
 const { cashfreeClientId, cashfreeClientSecret } = require('./cashfree-secrets')
 const {
@@ -18,6 +23,34 @@ const TERMINAL_REFUND_FAILURES = new Set([
 const SUPPORTED_REFUND_STATUSES = new Set([
   'SUCCESS', ...NONTERMINAL_REFUND_STATUSES, ...TERMINAL_REFUND_FAILURES,
 ])
+const PRE_FULFILLMENT_ORDER_STATUSES = new Set([
+  'Pending', 'Confirmed', 'Processing', 'Packed',
+])
+
+const amountPaiseForRefund = (refund = {}, providerRefund = {}) => {
+  const savedAmountPaise = Number(
+    refund.amountPaise ?? refund.refundAmountPaise,
+  )
+  if (Number.isSafeInteger(savedAmountPaise) && savedAmountPaise > 0) {
+    return savedAmountPaise
+  }
+  const providerAmount = Number(providerRefund.refund_amount)
+  if (Number.isFinite(providerAmount) && providerAmount > 0) {
+    return Math.round(providerAmount * 100)
+  }
+  const savedAmount = Number(refund.amount)
+  return Number.isFinite(savedAmount) && savedAmount > 0
+    ? Math.round(savedAmount * 100)
+    : 0
+}
+
+const inventoryHistoryReferenceForRefund = (
+  refundId,
+  productId,
+  variantId,
+) => db.doc(`inventoryHistory/${createHash('sha256')
+  .update(`cashfree-refund:${refundId}:${productId}:${variantId || ''}`)
+  .digest('hex')}`)
 
 function refundIdentity(providerOrderId, paymentId, amountPaise) {
   const refundHash = createHash('sha256')
@@ -89,45 +122,172 @@ async function applyCashfreeRefundStatus({
     const incomingRank = statusRank(providerStatus)
     const currentRank = statusRank(currentStatus)
     const shouldAdvance = incomingRank >= currentRank
-    if (eventReference) {
-      transaction.create(eventReference, {
-        provider: 'cashfree',
-        providerRefundId: String(providerRefundId || providerRefund?.cf_refund_id || current.providerRefundId || ''),
-        providerStatus,
-        createdAt: now,
-      })
+    const webhookEvent = {
+      provider: 'cashfree',
+      providerRefundId: String(
+        providerRefundId || providerRefund?.cf_refund_id || current.providerRefundId || '',
+      ),
+      providerStatus,
+      createdAt: now,
     }
-    if (!shouldAdvance) return current
+    if (!shouldAdvance) {
+      if (eventReference) transaction.create(eventReference, webhookEvent)
+      return current
+    }
+
+    const order = orderDocument?.exists ? orderDocument.data() : null
+    const refundAmountPaise = amountPaiseForRefund(current, providerRefund)
+    const orderAmountPaise = Number(order?.totalPaise)
+    const isPrimaryPayment = Boolean(
+      order && current.paymentId === order.transactionId,
+    )
+    const isFullRefund = Number.isSafeInteger(refundAmountPaise) &&
+      refundAmountPaise > 0 &&
+      Number.isSafeInteger(orderAmountPaise) &&
+      refundAmountPaise === orderAmountPaise
+    const isSuccessfulFullPrimaryRefund = providerStatus === 'SUCCESS' &&
+      isPrimaryPayment && isFullRefund
+    const shouldReleaseReservedInventory = isSuccessfulFullPrimaryRefund &&
+      order.inventoryState === 'reserved' &&
+      PRE_FULFILLMENT_ORDER_STATUSES.has(order.status)
+
+    let normalizedItems = []
+    let productDocuments = []
+    if (shouldReleaseReservedInventory) {
+      normalizedItems = normalizeOrderItems(order.items)
+      const productReferences = [
+        ...new Map(normalizedItems.map((item) => [
+          item.productId,
+          db.doc(`products/${item.productId}`),
+        ])).values(),
+      ]
+      productDocuments = await Promise.all(
+        productReferences.map((reference) => transaction.get(reference)),
+      )
+    }
 
     const resolvedProviderRefundId = String(
       providerRefundId || providerRefund?.cf_refund_id || current.providerRefundId || current.refundId || '',
     )
+    if (eventReference) transaction.create(eventReference, webhookEvent)
+
+    const inventoryUpdates = new Map()
+    const inventoryIssues = []
+    if (shouldReleaseReservedInventory) {
+      const productsById = new Map(
+        productDocuments.map((document) => [document.id, document]),
+      )
+      normalizedItems.forEach((item) => {
+        const productDocument = productsById.get(item.productId)
+        if (!productDocument?.exists) {
+          inventoryIssues.push(`Product ${item.productId} was not found during refund reconciliation.`)
+          return
+        }
+        const product = inventoryUpdates.get(item.productId) ||
+          cleanObject(productDocument.data())
+        const inventory = inventoryForItem(product, item)
+        if (!inventory) {
+          inventoryIssues.push(`Inventory ${item.productId}:${item.variantId || 'product'} was not found during refund reconciliation.`)
+          return
+        }
+        const stock = Number(inventory.stock || 0)
+        const reservedBefore = Number(inventory.reservedStock || 0)
+        const reservedAfter = Math.max(0, reservedBefore - item.qty)
+        if (reservedBefore < item.qty) {
+          inventoryIssues.push(`Inventory ${item.productId}:${item.variantId || 'product'} had less reserved stock than the refunded order.`)
+        }
+        inventory.reservedStock = reservedAfter
+        syncVariantReservedStock(product)
+        inventoryUpdates.set(item.productId, product)
+        transaction.create(
+          inventoryHistoryReferenceForRefund(
+            refundDocument.id,
+            item.productId,
+            item.variantId,
+          ),
+          {
+            productId: item.productId,
+            productName: product.name || '',
+            variantId: item.variantId || '',
+            variantName: item.variantId
+              ? String(inventory.name || inventory.variant || '')
+              : '',
+            sku: inventory.sku || product.sku || '',
+            action: 'Refund reservation released',
+            quantity: item.qty,
+            stockBefore: stock,
+            stockAfter: stock,
+            reservedBefore,
+            reservedAfter,
+            availableBefore: Math.max(0, stock - reservedBefore),
+            availableAfter: Math.max(0, stock - reservedAfter),
+            reference: orderReference.id,
+            note: 'Reserved stock released after Cashfree confirmed a full pre-shipment refund',
+            timestamp: now,
+            createdAt: now,
+            updatedAt: now,
+          },
+        )
+      })
+      inventoryUpdates.forEach((product, productId) => {
+        transaction.update(
+          db.doc(`products/${productId}`),
+          inventoryUpdateFor(product, now),
+        )
+      })
+    }
+
+    const refundScope = !order
+      ? 'unmatched-order'
+      : isPrimaryPayment
+        ? isFullRefund ? 'full-primary-payment' : 'partial-primary-payment'
+        : 'secondary-payment'
+    const existingInventoryReconciliation = String(
+      current.inventoryReconciliation || '',
+    )
+    const inventoryReconciliation = providerStatus === 'SUCCESS'
+      ? shouldReleaseReservedInventory
+        ? inventoryIssues.length ? 'released-with-issues' : 'released'
+        : existingInventoryReconciliation.startsWith('released')
+          ? existingInventoryReconciliation
+          : 'not-required'
+      : TERMINAL_REFUND_FAILURES.has(providerStatus)
+        ? 'not-released'
+        : existingInventoryReconciliation || 'pending'
     transaction.set(refundReference, {
       ...(providerRefund || {}),
       provider: 'cashfree',
       providerRefundId: resolvedProviderRefundId,
       providerStatus,
       status: displayStatus(providerStatus),
+      refundAmountPaise,
+      refundScope,
+      inventoryReconciliation,
+      ...(shouldReleaseReservedInventory ? {
+        inventoryReleasedAt: current.inventoryReleasedAt || now,
+        inventoryReconciliationIssues: inventoryIssues.slice(0, 20),
+      } : {}),
       requestState: '',
       requestLeaseUntil: '',
       updatedAt: now,
       ...(providerRefund?.refund_arn ? { refundArn: String(providerRefund.refund_arn) } : {}),
     }, { merge: true })
 
-    const isPrimaryPayment = orderDocument?.exists &&
-      current.paymentId === orderDocument.data().transactionId
     if (isPrimaryPayment) {
-      const order = orderDocument.data()
       const isSuccess = providerStatus === 'SUCCESS'
       const nextPaymentStatus = isSuccess
-        ? 'Refunded'
+        ? isFullRefund ? 'Refunded' : 'Partially Refunded'
         : TERMINAL_REFUND_FAILURES.has(providerStatus) || providerStatus === 'REQUEST_FAILED'
           ? 'Refund Action Required'
           : 'Refund Pending'
       transaction.update(orderReference, {
         paymentStatus: nextPaymentStatus,
-        ...(isSuccess ? { status: 'Refunded' } : {}),
-        ...(isSuccess && order.status !== 'Refunded' ? {
+        ...(isSuccessfulFullPrimaryRefund ? { status: 'Refunded' } : {}),
+        ...(shouldReleaseReservedInventory ? {
+          inventoryState: 'released',
+          refundInventoryIssue: inventoryIssues.join(' ').slice(0, 500),
+        } : {}),
+        ...(isSuccessfulFullPrimaryRefund && order.status !== 'Refunded' ? {
           statusHistory: [...(order.statusHistory || []), {
             status: 'Refunded', ...indiaOrderMoment(now),
           }],
@@ -139,14 +299,17 @@ async function applyCashfreeRefundStatus({
         transaction.update(invoiceReference, {
           invoice: {
             ...invoice,
-            payment: { ...(invoice.payment || {}), status: 'Refunded' },
+            payment: {
+              ...(invoice.payment || {}),
+              status: isFullRefund ? 'Refunded' : 'Partially Refunded',
+            },
           },
           updatedAt: now,
         })
       }
     }
 
-    if (providerStatus === 'SUCCESS') {
+    if (isSuccessfulFullPrimaryRefund) {
       returnDocuments.forEach((returnDocument) => {
         if (!returnDocument?.exists || returnDocument.data().status !== 'Refund Processing') return
         const saved = returnDocument.data()
@@ -162,7 +325,16 @@ async function applyCashfreeRefundStatus({
         })
       })
     }
-    return { ...current, providerRefundId: resolvedProviderRefundId, providerStatus, status: displayStatus(providerStatus), updatedAt: now }
+    return {
+      ...current,
+      providerRefundId: resolvedProviderRefundId,
+      providerStatus,
+      status: displayStatus(providerStatus),
+      refundAmountPaise,
+      refundScope,
+      inventoryReconciliation,
+      updatedAt: now,
+    }
   })
 }
 
@@ -208,6 +380,18 @@ async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
       transaction.get(refundReference), transaction.get(orderReference),
     ])
     if (!orderDocument.exists) throw new Error('Order not found while recording refund.')
+    const currentOrder = orderDocument.data()
+    if (
+      paymentId === currentOrder.transactionId &&
+      currentOrder.inventoryState === 'fulfilled' &&
+      currentOrder.status !== 'Returned'
+    ) {
+      const error = new Error(
+        'A shipped order must complete the return inspection before its primary payment is refunded.',
+      )
+      error.code = 'refund-return-required'
+      throw error
+    }
     const existing = refundDocument.exists ? refundDocument.data() : null
     if (String(existing?.providerStatus || '').toUpperCase() === 'SUCCESS') {
       return { complete: true, activeLease: false, refund: existing, providerStatus: 'SUCCESS' }
@@ -233,9 +417,15 @@ async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
       requestLeaseUntil,
       status: existing?.status || 'Processing',
       providerStatus: existing?.providerStatus || 'PENDING',
+      refundScope: existing?.refundScope || (
+        paymentId === currentOrder.transactionId
+          ? 'full-primary-payment'
+          : 'secondary-payment'
+      ),
+      inventoryReconciliation: existing?.inventoryReconciliation || 'pending',
     }
     transaction.set(refundReference, initial, { merge: true })
-    if (paymentId === orderDocument.data().transactionId) {
+    if (paymentId === currentOrder.transactionId) {
       transaction.update(orderReference, { paymentStatus: 'Refund Pending', updatedAt: now })
     }
     return {
@@ -247,7 +437,14 @@ async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
     }
   })
 
-  if (claim.complete || claim.activeLease) return claim.refund
+  if (claim.complete) {
+    return (await applyCashfreeRefundStatus({
+      refundReference,
+      providerStatus: 'SUCCESS',
+      providerRefundId: claim.refund.providerRefundId || claim.refund.refundId,
+    })) || claim.refund
+  }
+  if (claim.activeLease) return claim.refund
 
   const merchantRefundId = String(claim.refund?.refundId || identity.refundId)
   try {

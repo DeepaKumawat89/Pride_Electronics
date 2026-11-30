@@ -17,6 +17,8 @@
     "test:ui": "node --test tests/browser-smoke.test.mjs",
     "test:seo": "node --test tests/public-pages.test.cjs",
     "test:admin": "node --test tests/admin-authorization.test.mjs",
+    "test:fulfillment": "node --test tests/admin-order-fulfillment.test.mjs tests/admin-payments.test.mjs",
+    "test:payments": "node --test tests/cashfree-payment.test.mjs tests/admin-payments.test.mjs",
     "test:auth": "npx -y firebase-tools@14.19.1 emulators:exec --only auth --project demo-pride-circuit \"node --test tests/firebase-auth.test.mjs\"",
     "test:rules": "npx -y firebase-tools@14.19.1 emulators:exec --only firestore --project demo-pride-circuit \"node --test tests/firestore.rules.test.mjs\"",
     "test:gst": "node --test tests/gst-invoice.test.mjs tests/invoice-pdf.test.mjs",

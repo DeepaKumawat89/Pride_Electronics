@@ -26,6 +26,7 @@ import {
   getHighestSkuSequence,
   updateProductSku,
 } from '../utils/productSku'
+import { protectProductInventory } from '../admin/utils/productInventoryProtection'
 
 const productsCollection = collection(db, 'products')
 const publicProductsCollection = liteCollection(publicDb, 'products')
@@ -380,7 +381,7 @@ export async function saveProduct(product) {
     if (!snapshot.exists()) throw new Error('Product not found.')
     const existingProduct = snapshot.data()
     const savedProduct = {
-      ...product,
+      ...protectProductInventory(existingProduct, product),
       slug: existingProduct.slug || await uniqueProductSlug(
         transaction,
         slugify(product.name || existingProduct.name) || 'product',

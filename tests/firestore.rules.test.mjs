@@ -294,6 +294,16 @@ test('an admin custom claim authorizes privileged Firestore operations', async (
   await assertSucceeds(
     updateDoc(doc(database, 'users', 'UID_B'), { status: 'Suspended' }),
   )
+  await assertFails(
+    updateDoc(doc(database, 'orders', 'ORDER_A'), { status: 'Shipped' }),
+  )
+  await assertFails(
+    setDoc(doc(database, 'refunds', 'REFUND_DIRECT'), {
+      orderId: 'ORDER_A',
+      provider: 'manual',
+      status: 'Refunded',
+    }),
+  )
 })
 
 test('role and permission claims without admin true grant no admin access', async () => {
@@ -525,6 +535,12 @@ test('an admin can create the complete product editor payload', async () => {
     updateDoc(doc(database, 'products', 'FULL_PRODUCT'), {
       name: 'Updated complete product payload',
       updatedAt: '2026-10-27T00:01:00.000Z',
+    }),
+  )
+  await assertFails(
+    updateDoc(doc(database, 'products', 'FULL_PRODUCT'), {
+      reservedStock: 1,
+      updatedAt: '2026-10-27T00:01:30.000Z',
     }),
   )
   await assertSucceeds(

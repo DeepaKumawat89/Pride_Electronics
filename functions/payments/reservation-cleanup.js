@@ -1,3 +1,4 @@
+const { FieldPath } = require('firebase-admin/firestore')
 const {
   Timestamp,
   db,
@@ -17,6 +18,45 @@ const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
 const { reconcilePendingCashfreeRefunds } = require('./cashfree-refund-service')
 const { loadCouponReservation, releaseCouponReservation } = require('./coupon-reservations')
 const { cashfreePaymentResolution } = require('./payment-resolution')
+
+async function reconcilePendingCashfreePayments() {
+  let cursor = null
+  for (let batch = 0; batch < 5; batch += 1) {
+    let query = db.collection('orders')
+      .where('paymentStatus', '==', 'Pending')
+      .orderBy(FieldPath.documentId())
+      .limit(100)
+    if (cursor) query = query.startAfter(cursor)
+    const pendingOrders = await query.get()
+    if (pendingOrders.empty) break
+    for (const orderDocument of pendingOrders.docs) {
+      const order = orderDocument.data()
+      if (order.paymentMethod !== 'Cashfree' || !order.cashfreeOrderId) continue
+      try {
+        const payments = await getCashfreePayments(order.cashfreeOrderId, {
+          cashfreeClientId,
+          cashfreeClientSecret,
+        })
+        for (const payment of payments) {
+          const status = String(payment.payment_status || '').toUpperCase()
+          if (!['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED'].includes(status)) continue
+          await reconcileVerifiedCashfreePayment({
+            orderReference: orderDocument.ref,
+            providerOrderId: order.cashfreeOrderId,
+            payment,
+          })
+        }
+      } catch (error) {
+        console.error('Pending Cashfree payment reconciliation failed', {
+          orderId: orderDocument.id,
+          reason: String(error.message || 'provider_lookup_failed').slice(0, 120),
+        })
+      }
+    }
+    cursor = pendingOrders.docs[pendingOrders.docs.length - 1]
+    if (pendingOrders.size < 100) break
+  }
+}
 
 async function releaseStockReservation({
   reservationId,
@@ -302,8 +342,12 @@ async function releaseExpiredStockReservationsHandler() {
     })
     throw new Error('Expired reservation cleanup was only partially successful.')
   }
+  await reconcilePendingCashfreePayments()
   await expirePendingCashfreeOrders()
   await reconcilePendingCashfreeRefunds()
 }
 
-module.exports = { releaseExpiredStockReservationsHandler }
+module.exports = {
+  reconcilePendingCashfreePayments,
+  releaseExpiredStockReservationsHandler,
+}

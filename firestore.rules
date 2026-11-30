@@ -226,6 +226,24 @@ service cloud.firestore {
         !data.keys().hasAny(['originalPrice', 'discount']);
     }
 
+    function preservesReservedProductInventory() {
+      return (
+          !resource.data.keys().hasAny(['reservedStock']) ||
+          (request.resource.data.keys().hasAny(['reservedStock']) &&
+            request.resource.data.reservedStock == resource.data.reservedStock)
+        ) && (
+          !request.resource.data.keys().hasAny(['reservedStock']) ||
+          (request.resource.data.reservedStock is int &&
+            request.resource.data.stock >= request.resource.data.reservedStock)
+        ) && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['variants']) ||
+          ((!resource.data.keys().hasAny(['reservedStock']) ||
+              resource.data.reservedStock == 0) &&
+            (!request.resource.data.keys().hasAny(['reservedStock']) ||
+              request.resource.data.reservedStock == 0))
+        );
+    }
+
     function isValidSkuCounter(data) {
       return data.keys().hasOnly(['lastSequence']) &&
         data.keys().hasAll(['lastSequence']) &&
@@ -316,6 +334,7 @@ service cloud.firestore {
       allow read: if true;
       allow create: if isAdmin() && isValidProduct(request.resource.data, productId);
       allow update: if isAdmin() &&
+        preservesReservedProductInventory() &&
         (isValidProduct(request.resource.data, productId) ||
           isLegacyProductOperationalUpdate(productId));
       allow delete: if isAdmin();
@@ -369,25 +388,9 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow read: if isAdmin() || owns(resource.data);
-      allow create, delete: if false;
-      allow update: if isAdmin() && (
-        !resource.data.keys().hasAny(['paymentMethod']) ||
-        resource.data.paymentMethod != 'Cashfree' ||
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'paymentMethod', 'paymentEnvironment', 'paymentStatus',
-          'paymentAmountPaise', 'paymentCurrency', 'paymentDate',
-          'paymentMethodDetail', 'transactionId', 'cashfreeOrderId',
-          'cashfreeOrderStatus', 'paymentExpiresAt', 'paymentException',
-          'duplicateCashfreePaymentIds'
-        ]) &&
-        (
-          resource.data.paymentMethod != 'Cashfree' ||
-          resource.data.paymentStatus == 'Paid' ||
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-            'status', 'inventoryState'
-          ])
-        )
-      );
+      // Order, payment, fulfillment, tracking, and inventory state are updated
+      // only by trusted callable Functions using Admin SDK transactions.
+      allow create, update, delete: if false;
     }
 
     match /returns/{returnId} {
@@ -397,17 +400,8 @@ service cloud.firestore {
 
     match /refunds/{refundId} {
       allow read: if isAdmin();
-      allow create: if isAdmin() && (
-        !request.resource.data.keys().hasAny(['provider']) ||
-        request.resource.data.provider != 'cashfree'
-      );
-      allow update: if isAdmin() &&
-        (!resource.data.keys().hasAny(['provider']) || resource.data.provider != 'cashfree') &&
-        (!request.resource.data.keys().hasAny(['provider']) ||
-          request.resource.data.provider != 'cashfree');
-      allow delete: if isAdmin() && (
-        !resource.data.keys().hasAny(['provider']) || resource.data.provider != 'cashfree'
-      );
+      // Refund records are provider/backend reconciliation state.
+      allow create, update, delete: if false;
     }
 
     match /inventoryHistory/{entryId} {

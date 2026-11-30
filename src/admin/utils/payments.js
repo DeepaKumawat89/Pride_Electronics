@@ -2,13 +2,11 @@ import { formatCurrency, parsePrice } from '../../user/utils/currency.js'
 
 const normalizedText = (value) => String(value || '').trim().toLowerCase()
 
-export const getPaymentTransactionId = (order) =>
-  order.transactionId ||
-  order.paymentId ||
-  `PAY-${String(order.id || 'UNKNOWN').replace(/^ORD-?/i, '')}`
-
 export function getPaymentStatus(order, refund) {
   const refundState = normalizedText(refund?.providerStatus || refund?.status)
+  if (normalizedText(order.paymentStatus) === 'partially refunded') {
+    return 'Partially Refunded'
+  }
   if (refundState === 'success' || normalizedText(order.paymentStatus) === 'refunded') {
     return 'Refunded'
   }
@@ -27,13 +25,8 @@ export function getPaymentStatus(order, refund) {
   ) {
     return 'Successful'
   }
-  return ['Confirmed', 'Processing', 'Packed', 'Shipped', 'Out for Delivery', 'Delivered'].includes(
-    order.status,
-  )
-    ? 'Successful'
-    : 'Pending'
+  return 'Pending'
 }
-
 export function createPaymentRecords(orders, refunds = []) {
   const refundsByOrder = new Map()
   refunds.forEach((refund) => {
@@ -46,7 +39,8 @@ export function createPaymentRecords(orders, refunds = []) {
       ['PENDING', 'PENDING_APPROVAL', 'ONHOLD', 'PROCESSING', 'FAILED', 'CANCELLED', 'REJECTED', 'REQUEST_FAILED'].includes(String(record.providerStatus || '').toUpperCase()),
     ) || candidates.find((record) => String(record.providerStatus || '').toUpperCase() === 'SUCCESS')
     return {
-      id: getPaymentTransactionId(order),
+      rowId: String(order.id),
+      transactionId: String(order.transactionId || ''),
       orderId: order.orderNumber || order.id,
       customer: order.customer || 'Customer not available',
       email: order.email || '',
@@ -56,31 +50,11 @@ export function createPaymentRecords(orders, refunds = []) {
       date: order.paymentDate || order.date,
       orderStatus: order.status,
       refund,
+      refunds: candidates.sort((first, second) =>
+        String(second.updatedAt || second.createdAt || '').localeCompare(
+          String(first.updatedAt || first.createdAt || ''),
+        ),
+      ),
     }
   })
-}
-
-export function createRefundRecord(order, timestamp = new Date()) {
-  const refundDate = timestamp instanceof Date ? timestamp : new Date(timestamp)
-  return {
-    id: `RFND-${refundDate.getTime()}-${String(order.id).replace(/^ORD-?/i, '')}`,
-    orderId: order.id,
-    paymentId: getPaymentTransactionId(order),
-    customer: order.customer || 'Customer not available',
-    amount: formatCurrency(parsePrice(order.total)),
-    status: 'Refunded',
-    date: refundDate.toISOString(),
-  }
-}
-
-export function initializeRefundRecords(orders) {
-  return orders
-    .filter(
-      (order) =>
-        order.status === 'Refunded' ||
-        normalizedText(order.paymentStatus) === 'refunded',
-    )
-    .map((order) =>
-      createRefundRecord(order, new Date(`${order.date}T12:00:00`)),
-    )
 }
