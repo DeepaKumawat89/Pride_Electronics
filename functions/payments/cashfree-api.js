@@ -1,5 +1,5 @@
 const CASHFREE_API = 'https://api.cashfree.com/pg'
-const CASHFREE_API_VERSION = '2026-01-01'
+const CASHFREE_API_VERSION = '2025-01-01'
 
 const cashfreeHeaders = ({ cashfreeClientId, cashfreeClientSecret, extra = {} }) => ({
   'content-type': 'application/json',

@@ -60,7 +60,15 @@ const requireActiveCustomer = async (request, { includeAuthUser = false } = {}) 
 }
 
 const region = 'asia-south1'
-const callableOptions = { region, invoker: 'public' }
+const callableOptions = {
+  region,
+  invoker: 'public',
+  cpu: 'gcf_gen1',
+  memory: '256MiB',
+  minInstances: 0,
+  maxInstances: 5,
+  concurrency: 1,
+}
 const PHONE_PATTERN = /^[6-9]\d{9}$/
 const PIN_CODE_PATTERN = /^[1-9]\d{5}$/
 const ORDER_REQUEST_PATTERN = /^[a-zA-Z0-9_-]{8,100}$/
