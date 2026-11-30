@@ -491,17 +491,30 @@ export default function UserApp({
       rememberedPayment = null
     }
     const redirectedOrder = providerOrderId
-      ? localOrders.find((order) => order.cashfreeOrderId === providerOrderId)
-      : rememberedPayment?.uid === user.uid
-        ? localOrders.find((order) => order.id === rememberedPayment.orderId)
-        : null
-    if (redirectedOrder) {
-      setSuccessfulOrder(redirectedOrder)
-      sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(redirectedOrder))
-      if (String(redirectedOrder.status || '').toLowerCase() !== 'pending') {
-        localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+  ? localOrders.find((order) => order.cashfreeOrderId === providerOrderId)
+  : rememberedPayment?.uid === user.uid
+    ? localOrders.find((order) => order.id === rememberedPayment.orderId)
+    : null
+      if (redirectedOrder) {
+        const isOrderResultPage =
+          window.location.pathname === '/order-success'
+
+        if (isOrderResultPage) {
+          setSuccessfulOrder(redirectedOrder)
+          sessionStorage.setItem(
+            ORDER_SUCCESS_SESSION_KEY,
+            JSON.stringify(redirectedOrder),
+          )
+        }
+
+        if (
+          String(redirectedOrder.status || '').toLowerCase() !== 'pending' &&
+          rememberedPayment?.uid === user.uid &&
+          rememberedPayment?.orderId === redirectedOrder.id
+        ) {
+          localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+        }
       }
-    }
     recoverPendingCashfreePayments({
       orders: localOrders,
       verifyPayment: verifyCustomerCashfreePayment,
@@ -2080,6 +2093,18 @@ export default function UserApp({
       notify(message)
       return { ...savedOrder, keepCheckoutOpen: true, message }
     }
+          if (paymentAttempt.outcome === 'failed') {
+        const message =
+          'Payment was not completed. Check payment status before retrying.'
+
+        notify(message)
+
+        return {
+          ...savedOrder,
+          keepCheckoutOpen: true,
+          message,
+        }
+      }
     sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
     orderSuccessHistoryActive.current = true
     window.history.replaceState(
