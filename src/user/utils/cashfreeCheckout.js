@@ -1,5 +1,5 @@
 const paidStatuses = new Set(['paid', 'successful', 'captured'])
-const failedStatuses = new Set(['failed', 'cancelled', 'user_dropped'])
+const failedStatuses = new Set(['failed', 'cancelled', 'user_dropped', 'expired'])
 const refundedStatuses = new Set(['refunded'])
 const partiallyRefundedStatuses = new Set(['partially refunded'])
 const refundPendingStatuses = new Set(['refund pending', 'refund processing'])

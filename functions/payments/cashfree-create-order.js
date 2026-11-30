@@ -12,7 +12,7 @@ const {
 } = require('./cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
 const CASHFREE_RETURN_URL = 'https://pridecircuit.in/order-success?order_id={order_id}'
-const retryablePaymentStatuses = new Set(['FAILED', 'USER_DROPPED'])
+const retryablePaymentStatuses = new Set(['FAILED', 'USER_DROPPED', 'CANCELLED'])
 
 function cashfreePaymentsAllowRetry(payments) {
   return Array.isArray(payments) && payments.every((payment) =>

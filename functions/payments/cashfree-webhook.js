@@ -13,6 +13,7 @@ const eventStatuses = {
   PAYMENT_FAILED_WEBHOOK: 'FAILED',
   PAYMENT_PENDING_WEBHOOK: 'PENDING',
   PAYMENT_USER_DROPPED_WEBHOOK: 'USER_DROPPED',
+  PAYMENT_CANCELLED_WEBHOOK: 'CANCELLED',
 }
 
 const logWebhookRejection = (status, reason, details = {}) => {

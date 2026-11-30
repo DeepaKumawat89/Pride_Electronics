@@ -24,7 +24,7 @@ async function applyVerifiedCashfreePayment({
 }) {
   const paymentId = String(payment?.cf_payment_id || '')
   const paymentStatus = String(payment?.payment_status || '').toUpperCase()
-  if (!paymentId || !['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED'].includes(paymentStatus)) {
+  if (!paymentId || !['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED', 'CANCELLED'].includes(paymentStatus)) {
     throw new Error('Cashfree returned an unsupported payment status.')
   }
   const paymentAmountPaise = Math.round(Number(payment.payment_amount) * 100)
@@ -74,7 +74,7 @@ async function applyVerifiedCashfreePayment({
       ? order.paymentStatus
       : lateSuccessfulPayment
         ? 'Paid'
-      : ({ SUCCESS: 'Paid', FAILED: 'Failed', PENDING: 'Pending', USER_DROPPED: 'Cancelled' })[paymentStatus]
+      : ({ SUCCESS: 'Paid', FAILED: 'Failed', PENDING: 'Pending', USER_DROPPED: 'Cancelled', CANCELLED: 'Cancelled' })[paymentStatus]
     const shouldConfirmOrder = successful && !alreadyPaid && !lateSuccessfulPayment && order.status === 'Pending'
     let userDocument = null
     let couponDocument = null
@@ -110,12 +110,15 @@ async function applyVerifiedCashfreePayment({
       paymentAmountPaise: successful ? paymentAmountPaise : Number(order.paymentAmountPaise || 0),
       paymentCurrency: 'INR',
       paymentDate: successful && !alreadyPaid ? paymentDate : order.paymentDate || null,
-      transactionId: successful && !alreadyPaid ? paymentId : order.transactionId || '',
+      transactionId: !alreadyPaid ? paymentId : order.transactionId || '',
       paymentMethodDetail: payment.payment_group || order.paymentMethodDetail || '',
+      ...(!alreadyPaid && ['USER_DROPPED', 'CANCELLED'].includes(paymentStatus) ? {
+        paymentExpiresAt: now,
+      } : {}),
       ...(lateSuccessfulPayment ? {
         paymentException: 'Payment succeeded after cancellation or stock release; refund reconciliation is required.',
       } : {}),
-      ...(!alreadyPaid && ['FAILED', 'USER_DROPPED'].includes(paymentStatus) ? {
+      ...(!alreadyPaid && ['FAILED', 'USER_DROPPED', 'CANCELLED'].includes(paymentStatus) ? {
         paymentException: '',
       } : {}),
       ...(differentSuccessfulPayment ? {
@@ -185,7 +188,7 @@ async function applyVerifiedCashfreePayment({
         ...order,
         ...(shouldConfirmOrder ? { status: 'Confirmed' } : {}),
         paymentStatus: nextPaymentStatus,
-        transactionId: successful && !alreadyPaid ? paymentId : order.transactionId || '',
+        transactionId: !alreadyPaid ? paymentId : order.transactionId || '',
         updatedAt: now,
       },
       duplicateEvent: false,

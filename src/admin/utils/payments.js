@@ -14,6 +14,7 @@ export function getPaymentStatus(order, refund) {
   if (['failed', 'cancelled', 'rejected', 'request_failed', 'action required'].includes(refundState) ||
       ['refund failed', 'refund action required'].includes(normalizedText(order.paymentStatus))) return 'Refund Action Required'
   const paymentStatus = normalizedText(order.paymentStatus)
+  if (paymentStatus === 'expired') return 'Expired'
   if (paymentStatus === 'cancelled') return 'Cancelled'
   if (['failed', 'declined'].includes(paymentStatus)) {
     return 'Failed'

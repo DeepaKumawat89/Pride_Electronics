@@ -10,6 +10,7 @@ const {
 } = require('./cashfree-secrets')
 const { getCashfreePayments } = require('./cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
+const { cashfreePaymentsForReconciliation } = require('./payment-resolution')
 
 async function verifyCashfreePaymentHandler(request) {
   const uid = await requireActiveCustomer(request)
@@ -32,9 +33,9 @@ async function verifyCashfreePaymentHandler(request) {
   })
   if (!payments.length) return { order: { ...order, id: orderDocument.id }, verified: false }
   let verified = false
-  for (const payment of payments) {
+  for (const payment of cashfreePaymentsForReconciliation(payments)) {
     const status = String(payment.payment_status || '').toUpperCase()
-    if (!['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED'].includes(status)) continue
+    if (!['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED', 'CANCELLED'].includes(status)) continue
     await reconcileVerifiedCashfreePayment({
       orderReference,
       providerOrderId: order.cashfreeOrderId,

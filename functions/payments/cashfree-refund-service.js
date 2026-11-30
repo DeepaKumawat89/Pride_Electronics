@@ -460,20 +460,6 @@ async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
       return result || (await refundReference.get()).data()
     }
 
-    const alreadyExists = claim.existing
-    const previousStatus = claim.providerStatus
-    if (alreadyExists && previousStatus !== 'REQUEST_FAILED') {
-      await db.runTransaction(async (transaction) => {
-        const current = await transaction.get(refundReference)
-        if (current.exists && String(current.data().providerStatus).toUpperCase() !== 'SUCCESS') {
-          transaction.set(refundReference, {
-            requestState: '', requestLeaseUntil: '', updatedAt: new Date().toISOString(),
-          }, { merge: true })
-        }
-      })
-      return (await refundReference.get()).data()
-    }
-
     const createdRefund = await createCashfreeRefund(order.cashfreeOrderId, {
       refundId: merchantRefundId,
       idempotencyKey: identity.idempotencyKey,

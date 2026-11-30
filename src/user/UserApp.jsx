@@ -2074,6 +2074,12 @@ export default function UserApp({
         ? current.map((item) => item.id === savedOrder.id ? savedOrder : item)
         : [savedOrder, ...current],
     )
+    if (paymentAttempt.outcome === 'pending') {
+      const message = paymentAttempt.verificationError?.message ||
+        'Cashfree is still confirming this payment. The checkout remains open so you can check again shortly.'
+      notify(message)
+      return { ...savedOrder, keepCheckoutOpen: true, message }
+    }
     sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
     orderSuccessHistoryActive.current = true
     window.history.replaceState(
@@ -2096,8 +2102,6 @@ export default function UserApp({
       notify(`Payment for order ${orderDisplayId} needs refund reconciliation. The order is not confirmed.`)
     } else if (paymentAttempt.outcome === 'refund_action_required') {
       notify(`Payment for order ${orderDisplayId} needs support review. The order is not confirmed.`)
-    } else {
-      notify(`Payment for order ${orderDisplayId} is still being verified. The order is not confirmed yet.`)
     }
     return savedOrder
   }

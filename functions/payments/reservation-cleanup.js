@@ -17,7 +17,10 @@ const { getCashfreePayments } = require('./cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
 const { reconcilePendingCashfreeRefunds } = require('./cashfree-refund-service')
 const { loadCouponReservation, releaseCouponReservation } = require('./coupon-reservations')
-const { cashfreePaymentResolution } = require('./payment-resolution')
+const {
+  cashfreePaymentResolution,
+  cashfreePaymentsForReconciliation,
+} = require('./payment-resolution')
 
 async function reconcilePendingCashfreePayments() {
   let cursor = null
@@ -37,9 +40,9 @@ async function reconcilePendingCashfreePayments() {
           cashfreeClientId,
           cashfreeClientSecret,
         })
-        for (const payment of payments) {
+        for (const payment of cashfreePaymentsForReconciliation(payments)) {
           const status = String(payment.payment_status || '').toUpperCase()
-          if (!['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED'].includes(status)) continue
+          if (!['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED', 'CANCELLED'].includes(status)) continue
           await reconcileVerifiedCashfreePayment({
             orderReference: orderDocument.ref,
             providerOrderId: order.cashfreeOrderId,
@@ -295,7 +298,7 @@ async function expirePendingCashfreeOrders() {
       const moment = indiaOrderMoment(now)
       transaction.update(orderReference, {
         status: 'Cancelled',
-        paymentStatus: 'Cancelled',
+        paymentStatus: 'Expired',
         paymentException: '',
         inventoryState: 'released',
         updatedAt: now,
