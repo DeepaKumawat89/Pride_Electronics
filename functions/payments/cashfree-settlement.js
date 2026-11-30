@@ -115,6 +115,9 @@ async function applyVerifiedCashfreePayment({
       ...(lateSuccessfulPayment ? {
         paymentException: 'Payment succeeded after cancellation or stock release; refund reconciliation is required.',
       } : {}),
+      ...(!alreadyPaid && ['FAILED', 'USER_DROPPED'].includes(paymentStatus) ? {
+        paymentException: '',
+      } : {}),
       ...(differentSuccessfulPayment ? {
         paymentException: 'A second Cashfree payment succeeded for this order; refund reconciliation is required.',
         duplicateCashfreePaymentIds: [...new Set([

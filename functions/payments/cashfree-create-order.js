@@ -5,8 +5,20 @@ const {
   cashfreeClientSecret,
   cashfreeWebhookUrl,
 } = require('./cashfree-secrets')
-const { CASHFREE_API, CASHFREE_API_VERSION } = require('./cashfree-api')
+const {
+  CASHFREE_API,
+  CASHFREE_API_VERSION,
+  getCashfreePayments,
+} = require('./cashfree-api')
+const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
 const CASHFREE_RETURN_URL = 'https://pridecircuit.in/order-success?order_id={order_id}'
+const retryablePaymentStatuses = new Set(['FAILED', 'USER_DROPPED'])
+
+function cashfreePaymentsAllowRetry(payments) {
+  return Array.isArray(payments) && payments.every((payment) =>
+    retryablePaymentStatuses.has(String(payment.payment_status || '').toUpperCase()),
+  )
+}
 
 const cashfreeIdsFor = (orderId) => {
   const hex = createHash('sha256').update(orderId).digest('hex')
@@ -43,22 +55,52 @@ async function createCashfreePaymentOrder({ order, uid, authUser }) {
     throw new Error('Cashfree webhook URL is not configured. Online payments are unavailable.')
   }
 
-  const orderExpiryTime = new Date(Date.now() + 30 * 60 * 1000).toISOString()
-  await db.runTransaction(async (transaction) => {
+  const savedExpiry = Date.parse(order.paymentExpiresAt || '')
+  const orderExpiryTime = Number.isFinite(savedExpiry)
+    ? new Date(savedExpiry).toISOString()
+    : new Date(Date.now() + 30 * 60 * 1000).toISOString()
+  if (Date.parse(orderExpiryTime) <= Date.now()) {
+    throw new Error('This Cashfree payment session has expired. Check payment status before starting a new order.')
+  }
+  const existingProviderOrderId = await db.runTransaction(async (transaction) => {
     const currentOrder = await transaction.get(orderReference)
     if (!currentOrder.exists || currentOrder.data().status !== 'Pending' ||
         currentOrder.data().paymentMethod !== 'Cashfree') {
       throw new Error('This order is no longer available for payment.')
     }
-    const existingProviderOrderId = currentOrder.data().cashfreeOrderId
-    if (existingProviderOrderId && existingProviderOrderId !== cashfreeOrderId) {
+    const currentProviderOrderId = currentOrder.data().cashfreeOrderId
+    if (currentProviderOrderId && currentProviderOrderId !== cashfreeOrderId) {
       throw new Error('This order has a different Cashfree payment attempt.')
     }
     transaction.update(orderReference, {
       cashfreeOrderId,
       updatedAt: new Date().toISOString(),
     })
+    return currentProviderOrderId || ''
   })
+
+  if (existingProviderOrderId) {
+    const existingPayments = await getCashfreePayments(existingProviderOrderId, {
+      cashfreeClientId,
+      cashfreeClientSecret,
+    })
+    const successfulPayments = existingPayments.filter(
+      (payment) => String(payment.payment_status || '').toUpperCase() === 'SUCCESS',
+    )
+    for (const payment of successfulPayments) {
+      await reconcileVerifiedCashfreePayment({
+        orderReference,
+        providerOrderId: existingProviderOrderId,
+        payment,
+      })
+    }
+    if (successfulPayments.length) {
+      throw new Error('Cashfree confirms a successful payment. Check its status; do not start another attempt.')
+    }
+    if (!cashfreePaymentsAllowRetry(existingPayments)) {
+      throw new Error('Cashfree is still resolving the previous attempt. Check payment status before retrying.')
+    }
+  }
   const response = await fetch(`${CASHFREE_API}/orders`, {
     method: 'POST',
     headers: {
@@ -116,4 +158,4 @@ async function createCashfreePaymentOrder({ order, uid, authUser }) {
   }
 }
 
-module.exports = { createCashfreePaymentOrder }
+module.exports = { createCashfreePaymentOrder, cashfreePaymentsAllowRetry }

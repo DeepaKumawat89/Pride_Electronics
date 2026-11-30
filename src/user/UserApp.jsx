@@ -33,6 +33,10 @@ import {
   getProtectedRoute,
 } from './utils/protectedRoutes'
 import { transitionAccountSession } from './utils/accountSession'
+import {
+  getCashfreePaymentOutcome,
+  runCashfreeCheckout,
+} from './utils/cashfreeCheckout'
 import { initialInvoiceSettings } from '../data/invoice'
 import { initialAdminSettings } from '../data/adminSettings'
 import {
@@ -99,14 +103,21 @@ const loadCashfreeScript = () => {
   cashfreeScriptPromise = new Promise((resolve, reject) => {
     const existingScript = document.querySelector('script[data-cashfree-sdk]')
     const script = existingScript || document.createElement('script')
+    const timeout = window.setTimeout(() => {
+      reject(new Error('Cashfree checkout is taking too long to load. Check your connection and retry.'))
+    }, 15000)
+    const finish = (callback, value) => {
+      window.clearTimeout(timeout)
+      callback(value)
+    }
     const handleLoad = () => {
-      if (typeof window.Cashfree === 'function') resolve(window.Cashfree)
-      else reject(new Error('Cashfree checkout could not be loaded.'))
+      if (typeof window.Cashfree === 'function') finish(resolve, window.Cashfree)
+      else finish(reject, new Error('Cashfree checkout could not be loaded.'))
     }
     script.addEventListener('load', handleLoad, { once: true })
     script.addEventListener(
       'error',
-      () => reject(new Error('Cashfree checkout could not be loaded.')),
+      () => finish(reject, new Error('Cashfree checkout could not be loaded.')),
       { once: true },
     )
     if (!existingScript) {
@@ -115,6 +126,9 @@ const loadCashfreeScript = () => {
       script.dataset.cashfreeSdk = 'true'
       document.head.appendChild(script)
     }
+  }).catch((error) => {
+    cashfreeScriptPromise = null
+    throw error
   })
   return cashfreeScriptPromise
 }
@@ -345,6 +359,7 @@ export default function UserApp({
   )
   const [checkoutCouponCode, setCheckoutCouponCode] = useState('')
   const [successfulOrder, setSuccessfulOrder] = useState(null)
+  const [cashfreeRetrying, setCashfreeRetrying] = useState(false)
   const [orderToViewId, setOrderToViewId] = useState(null)
   const [pendingCheckout, setPendingCheckout] = useState(false)
   const [pendingCart, setPendingCart] = useState(false)
@@ -1931,10 +1946,17 @@ export default function UserApp({
     }
   }
 
-  const handlePlaceOrder = async (checkoutDetails = {}) => {
+  const handlePlaceOrder = async (checkoutDetails = {}, retryOrder = null) => {
     await loadCashfreeScript()
     const placedMoment = createOrderMoment()
-    const order = {
+    const order = retryOrder
+      ? {
+        ...retryOrder,
+        clientRequestId: retryOrder.clientRequestId,
+        expectedTotalPaise: Number(retryOrder.totalPaise),
+        paymentMethod: 'Cashfree',
+      }
+      : {
       clientRequestId: checkoutDetails.requestId,
       checkoutMode:
         checkoutSelection?.mode === 'buy-now' ? 'buy-now' : 'cart',
@@ -1966,24 +1988,26 @@ export default function UserApp({
       paymentMethod: 'Cashfree',
       paymentEnvironment: 'Cashfree Production',
       items: activeCheckoutItems.map(checkoutItemRequest),
-    }
-    const placedResult = (await onNewOrder?.(order)) || { order }
-    const savedOrder = placedResult.order || placedResult
-    sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
-    if (!placedResult.paymentSessionId || typeof window.Cashfree !== 'function') {
-      throw new Error('Cashfree checkout could not be loaded. Please try again.')
-    }
-    const cashfree = window.Cashfree({ mode: 'production' })
-    await cashfree.checkout({
-      paymentSessionId: placedResult.paymentSessionId,
-      redirectTarget: '_modal',
+      }
+    const paymentAttempt = await runCashfreeCheckout({
+      order,
+      createOrder: async (pendingOrder) =>
+        (await onNewOrder?.(pendingOrder)) || { order: pendingOrder },
+      openCheckout: async (paymentSessionId) => {
+        if (typeof window.Cashfree !== 'function') {
+          throw new Error('Cashfree checkout could not be loaded.')
+        }
+        const cashfree = window.Cashfree({ mode: 'production' })
+        return cashfree.checkout({ paymentSessionId, redirectTarget: '_modal' })
+      },
+      verifyPayment: verifyCustomerCashfreePayment,
     })
-    const verification = await verifyCustomerCashfreePayment(savedOrder.id)
-    if (verification.order) Object.assign(savedOrder, verification.order)
+    const savedOrder = paymentAttempt.order
+    sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
     finalizePaidOrderLocally(savedOrder)
     setOrders((current) =>
       current.some((item) => item.id === savedOrder.id)
-        ? current
+        ? current.map((item) => item.id === savedOrder.id ? savedOrder : item)
         : [savedOrder, ...current],
     )
     sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
@@ -1999,7 +2023,18 @@ export default function UserApp({
     sessionStorage.removeItem(CHECKOUT_SELECTION_SESSION_KEY)
     checkoutHistoryActive.current = false
     window.scrollTo({ top: 0, behavior: 'auto' })
-    notify(`Order ${getOrderDisplayId(savedOrder)} placed successfully`)
+    const orderDisplayId = getOrderDisplayId(savedOrder)
+    if (paymentAttempt.outcome === 'paid') {
+      notify(`Payment for order ${orderDisplayId} was verified successfully`)
+    } else if (paymentAttempt.outcome === 'failed') {
+      notify(`Payment for order ${orderDisplayId} did not complete. Check its status before retrying.`)
+    } else if (paymentAttempt.outcome === 'refund_pending') {
+      notify(`Payment for order ${orderDisplayId} needs refund reconciliation. The order is not confirmed.`)
+    } else if (paymentAttempt.outcome === 'refund_action_required') {
+      notify(`Payment for order ${orderDisplayId} needs support review. The order is not confirmed.`)
+    } else {
+      notify(`Payment for order ${orderDisplayId} is still being verified. The order is not confirmed yet.`)
+    }
     return savedOrder
   }
 
@@ -2038,6 +2073,42 @@ export default function UserApp({
       sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(verifiedOrder))
     } catch (error) {
       notify(error.message || 'Payment status is still being confirmed.')
+    }
+  }
+
+  const handleRetryCashfreePayment = async () => {
+    if (!successfulOrder?.id || cashfreeRetrying) return
+    setCashfreeRetrying(true)
+    try {
+      const verification = await verifyCustomerCashfreePayment(successfulOrder.id)
+      const latestOrder = verification.order || successfulOrder
+      setSuccessfulOrder(latestOrder)
+      setOrders((current) => current.map((order) =>
+        order.id === latestOrder.id ? latestOrder : order,
+      ))
+      sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
+      if (getCashfreePaymentOutcome(latestOrder) !== 'failed') {
+        notify('Cashfree has not confirmed a failed attempt. Check the payment status again before retrying.')
+        return
+      }
+      await handlePlaceOrder({}, latestOrder)
+    } catch (error) {
+      try {
+        const verification = await verifyCustomerCashfreePayment(successfulOrder.id)
+        const latestOrder = verification.order || successfulOrder
+        setSuccessfulOrder(latestOrder)
+        setOrders((current) => current.map((order) =>
+          order.id === latestOrder.id ? latestOrder : order,
+        ))
+        sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
+        notify(getCashfreePaymentOutcome(latestOrder) === 'paid'
+          ? 'Cashfree confirmed the payment. Your order status has been updated.'
+          : error.message || 'Payment status could not be verified. Try checking again shortly.')
+      } catch {
+        notify(error.message || 'Payment status could not be verified. Try checking again before retrying.')
+      }
+    } finally {
+      setCashfreeRetrying(false)
     }
   }
 
@@ -2231,6 +2302,8 @@ export default function UserApp({
           <OrderSuccessPage
             order={successfulOrder}
             onVerifyPayment={handleVerifyCashfreeOrder}
+            onRetryPayment={handleRetryCashfreePayment}
+            paymentRetrying={cashfreeRetrying}
             onContinueShopping={closeOrderSuccess}
             onViewOrders={viewSuccessfulOrder}
           />

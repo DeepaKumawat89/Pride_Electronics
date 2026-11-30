@@ -16,6 +16,7 @@ const { getCashfreePayments } = require('./cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
 const { reconcilePendingCashfreeRefunds } = require('./cashfree-refund-service')
 const { loadCouponReservation, releaseCouponReservation } = require('./coupon-reservations')
+const { cashfreePaymentResolution } = require('./payment-resolution')
 
 async function releaseStockReservation({
   reservationId,
@@ -158,21 +159,20 @@ async function expirePendingCashfreeOrders() {
         cashfreeClientId,
         cashfreeClientSecret,
       })
-      const successfulPayment = payments.find(
+      const successfulPayments = payments.filter(
         (payment) => String(payment.payment_status || '').toUpperCase() === 'SUCCESS',
       )
-      if (successfulPayment) {
-        await reconcileVerifiedCashfreePayment({
-          orderReference,
-          providerOrderId: initialOrder.cashfreeOrderId,
-          payment: successfulPayment,
-        })
+      if (successfulPayments.length) {
+        for (const payment of successfulPayments) {
+          await reconcileVerifiedCashfreePayment({
+            orderReference,
+            providerOrderId: initialOrder.cashfreeOrderId,
+            payment,
+          })
+        }
         continue
       }
-      const stillProcessing = payments.some(
-        (payment) => String(payment.payment_status || '').toUpperCase() === 'PENDING',
-      )
-      if (stillProcessing) {
+      if (cashfreePaymentResolution(payments) === 'unresolved') {
         const createdAtValue = initialOrder.createdAt
         const fallbackCreatedAt = createdAtValue?.toDate
           ? createdAtValue.toDate().getTime()
@@ -182,14 +182,25 @@ async function expirePendingCashfreeOrders() {
           ? savedDeadline
           : (Number.isFinite(fallbackCreatedAt) ? fallbackCreatedAt : Date.now()) + 2 * 60 * 60 * 1000
         const currentTime = Date.now()
-        if (deadline > currentTime) {
-          await orderReference.set({
-            paymentReservationDeadline: new Date(deadline).toISOString(),
-            paymentExpiresAt: new Date(Math.min(currentTime + 15 * 60 * 1000, deadline)).toISOString(),
+        const retryAt = currentTime + 15 * 60 * 1000
+        await db.runTransaction(async (transaction) => {
+          const currentDocument = await transaction.get(orderReference)
+          if (!currentDocument.exists) return
+          const currentOrder = currentDocument.data()
+          if (
+            currentOrder.status !== 'Pending' ||
+            currentOrder.inventoryState !== 'reserved' ||
+            ['paid', 'successful', 'captured'].includes(String(currentOrder.paymentStatus || '').toLowerCase())
+          ) return
+          transaction.update(orderReference, {
+            paymentExpiresAt: new Date(deadline > currentTime ? Math.min(retryAt, deadline) : retryAt).toISOString(),
+            ...(deadline <= currentTime ? {
+              paymentException: 'Cashfree payment remains unresolved after the reservation deadline; stock and coupon are held pending provider confirmation.',
+            } : {}),
             updatedAt: new Date().toISOString(),
-          }, { merge: true })
-          continue
-        }
+          })
+        })
+        continue
       }
     }
     await db.runTransaction(async (transaction) => {
@@ -245,6 +256,7 @@ async function expirePendingCashfreeOrders() {
       transaction.update(orderReference, {
         status: 'Cancelled',
         paymentStatus: 'Cancelled',
+        paymentException: '',
         inventoryState: 'released',
         updatedAt: now,
         statusHistory: [...(order.statusHistory || []), { status: 'Cancelled', ...moment }],

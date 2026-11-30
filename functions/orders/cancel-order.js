@@ -16,6 +16,7 @@ const { cashfreeClientId, cashfreeClientSecret } = require('../payments/cashfree
 const { getCashfreePayments } = require('../payments/cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('../payments/cashfree-settlement')
 const { loadCouponReservation, releaseCouponReservation } = require('../payments/coupon-reservations')
+const { cashfreePaymentResolution } = require('../payments/payment-resolution')
 
 async function cancelOrderHandler(request) {
   const uid = await requireActiveCustomer(request)
@@ -31,18 +32,26 @@ async function cancelOrderHandler(request) {
       cashfreeClientId,
       cashfreeClientSecret,
     })
-    const successfulPayment = providerPayments.find(
+    const successfulPayments = providerPayments.filter(
       (payment) => String(payment.payment_status || '').toUpperCase() === 'SUCCESS',
     )
-    if (successfulPayment) {
-      await reconcileVerifiedCashfreePayment({
-        orderReference,
-        providerOrderId: currentOrder.cashfreeOrderId,
-        payment: successfulPayment,
-      })
+    if (successfulPayments.length) {
+      for (const payment of successfulPayments) {
+        await reconcileVerifiedCashfreePayment({
+          orderReference,
+          providerOrderId: currentOrder.cashfreeOrderId,
+          payment,
+        })
+      }
       throw new HttpsError(
         'failed-precondition',
         'Payment is complete. Contact support to request a refund.',
+      )
+    }
+    if (cashfreePaymentResolution(providerPayments) === 'unresolved') {
+      throw new HttpsError(
+        'failed-precondition',
+        'Cashfree is still resolving this payment. Check its status before cancelling; reserved stock and coupon usage have been kept.',
       )
     }
   }

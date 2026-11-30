@@ -67,6 +67,21 @@ async function cashfreePaymentWebhookHandler(request, response) {
     return response.status(400).send('Invalid payload')
   }
   const eventType = String(payload.type || payload.event_type || '')
+  const hasPaymentOrderData = Boolean(
+    payload.data?.order?.order_id || payload.data?.payment?.cf_payment_id,
+  )
+  const hasRefundData = Boolean(
+    payload.data?.refund?.cf_refund_id || payload.data?.refund?.refund_id,
+  )
+  if (eventType === 'WEBHOOK' && !hasPaymentOrderData && !hasRefundData) {
+    // Cashfree's dashboard endpoint probe is signed but is not a payment event.
+    // Acknowledge it only after raw-body signature verification above.
+    console.info('Cashfree signed webhook endpoint probe acknowledged', {
+      eventType,
+      status: 200,
+    })
+    return response.status(200).send('OK')
+  }
   if (eventType === 'REFUND_STATUS_WEBHOOK') {
     const refundPayload = payload.data?.refund || {}
     const cashfreeRefundId = String(refundPayload.cf_refund_id || '')
