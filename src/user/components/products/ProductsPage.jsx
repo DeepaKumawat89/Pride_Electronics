@@ -1,12 +1,19 @@
 import { ArrowLeft } from 'lucide-react'
+import { useMemo } from 'react'
 import ProductCatalog from './ProductCatalog'
+
+const INITIAL_VISIBLE_COUNT = 24
+const PRODUCT_BATCH_SIZE = 24
+
+// Stable default so memoized values in ProductCatalog don't recompute each render.
+const EMPTY_LIST = []
 
 export default function ProductsPage({
   products,
   filteredProducts,
   suggestedProducts,
   categories,
-  subcategories = [],
+  subcategories = EMPTY_LIST,
   query,
   activeCategory,
   activeCategoryId,
@@ -25,10 +32,16 @@ export default function ProductsPage({
   onAdd,
   onBuyNow,
 }) {
-  const availableCategories = categories.filter(
-    (category) => category.enabled !== false,
+  // Memoized so the catalog's category tree and filters keep stable inputs.
+  const availableCategories = useMemo(
+    () => categories.filter((category) => category.enabled !== false),
+    [categories],
   )
-  const categoryNames = availableCategories.map((category) => category.name)
+  const categoryNames = useMemo(
+    () => availableCategories.map((category) => category.name),
+    [availableCategories],
+  )
+
   return (
     <div className="min-h-[70vh] bg-[#fafbf8]">
       <section className="bg-white">
@@ -68,8 +81,8 @@ export default function ProductsPage({
         loading={loading}
         error={error}
         onRetry={onRetry}
-        initialVisibleCount={24}
-        productBatchSize={24}
+        initialVisibleCount={INITIAL_VISIBLE_COUNT}
+        productBatchSize={PRODUCT_BATCH_SIZE}
         paginationResetKey={`catalog:${activeCategory}:${query}:${sortBy}`}
       />
     </div>

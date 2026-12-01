@@ -9,11 +9,32 @@ export const ACCOUNT_LIMITS = {
   savedCart: 100,
 }
 
+const MAX_CART_QUANTITY = 100
+const ADDRESS_TYPES = ['Shipping', 'Billing']
+const PAYMENT_TYPES = ['UPI', 'Debit Card', 'Credit Card']
+
+/* -------------------------------------------------------------------------- */
+/* Generic helpers                                                            */
+/* -------------------------------------------------------------------------- */
+
 const list = (value) => (Array.isArray(value) ? value : [])
 const text = (value, max) => String(value || '').trim().slice(0, max)
-const uniqueBy = (values, keyFor, limit) => [
-  ...new Map(values.map((value) => [keyFor(value), value])).values(),
-].slice(0, limit)
+const digits = (value) => String(value || '').replace(/\D/g, '')
+const isObject = (value) => Boolean(value) && typeof value === 'object'
+const sameId = (a, b) => String(a) === String(b)
+
+/**
+ * De-duplicates by key, then applies the limit. For duplicate keys the last value
+ * wins while the first occurrence keeps its position (Map semantics).
+ */
+const uniqueBy = (values, keyFor, limit) =>
+  [...new Map(values.map((value) => [keyFor(value), value])).values()].slice(0, limit)
+
+const cartKeyOf = (item) => variantCartKey(item.productId, item.variantId)
+
+/* -------------------------------------------------------------------------- */
+/* Entry normalizers                                                          */
+/* -------------------------------------------------------------------------- */
 
 const normalizeSavedAddress = (value) => {
   const address = normalizeAddress(value)
@@ -22,19 +43,14 @@ const normalizeSavedAddress = (value) => {
   const area = text(address.area, 150)
   return {
     id: text(address.id, 100),
-    type: ['Shipping', 'Billing'].includes(address.type)
-      ? address.type
-      : 'Shipping',
+    type: ADDRESS_TYPES.includes(address.type) ? address.type : 'Shipping',
     label: text(address.label || 'Home', 30),
     fullName: text(address.fullName, 100),
-    phone: String(address.phone || '').replace(/\D/g, '').slice(-10),
+    phone: digits(address.phone).slice(-10),
     houseFlat,
     street,
     area,
-    line1: text(
-      [houseFlat, street, area].filter(Boolean).join(', ') || address.line1,
-      500,
-    ),
+    line1: text([houseFlat, street, area].filter(Boolean).join(', ') || address.line1, 500),
     landmark: text(address.landmark, 150),
     city: text(address.city, 100),
     state: text(address.state, 100),
@@ -44,22 +60,41 @@ const normalizeSavedAddress = (value) => {
 }
 
 const normalizeSavedPayment = (payment) => {
-  const type = ['UPI', 'Debit Card', 'Credit Card'].includes(payment.type)
-    ? payment.type
-    : 'UPI'
+  const type = PAYMENT_TYPES.includes(payment.type) ? payment.type : 'UPI'
+  const isUpi = type === 'UPI'
   return {
     id: text(payment.id, 100),
     type,
     holder: text(payment.holder, 100),
-    last4:
-      type === 'UPI'
-        ? ''
-        : String(payment.last4 || '').replace(/\D/g, '').slice(-4),
-    expiry: type === 'UPI' ? '' : text(payment.expiry, 7),
-    upiId: type === 'UPI' ? text(payment.upiId, 100) : '',
+    last4: isUpi ? '' : digits(payment.last4).slice(-4),
+    expiry: isUpi ? '' : text(payment.expiry, 7),
+    upiId: isUpi ? text(payment.upiId, 100) : '',
     isDefault: payment.isDefault === true,
   }
 }
+
+const normalizeAddresses = (values) =>
+  uniqueBy(
+    list(values).filter(isObject).map(normalizeSavedAddress).filter((address) => address.id),
+    (address) => String(address.id),
+    ACCOUNT_LIMITS.addresses,
+  )
+
+const normalizeCartItem = (item) => ({
+  productId: text(item.productId, 100),
+  ...(item.variantId ? { variantId: text(item.variantId, 100) } : {}),
+  quantity: Math.max(1, Math.min(MAX_CART_QUANTITY, Number(item.quantity) || 1)),
+})
+
+/** Saved items may be stored as `{ productId, variantId }` or, in legacy data, a bare id. */
+const normalizeSavedCartItem = (item) => ({
+  productId: text(isObject(item) ? item.productId : item, 100),
+  ...(item?.variantId ? { variantId: text(item.variantId, 100) } : {}),
+})
+
+/* -------------------------------------------------------------------------- */
+/* Account state                                                              */
+/* -------------------------------------------------------------------------- */
 
 export const normalizeAccountState = (account = {}) => ({
   wishlistIds: uniqueBy(
@@ -67,20 +102,13 @@ export const normalizeAccountState = (account = {}) => ({
       .filter((id) => id !== null && id !== undefined)
       .map((id) => text(id, 100))
       .filter(Boolean),
-    (id) => String(id),
+    String,
     ACCOUNT_LIMITS.wishlist,
   ),
-  addresses: uniqueBy(
-    list(account.addresses)
-      .filter((address) => address && typeof address === 'object')
-      .map(normalizeSavedAddress)
-      .filter((address) => address.id),
-    (address) => String(address.id),
-    ACCOUNT_LIMITS.addresses,
-  ),
+  addresses: normalizeAddresses(account.addresses),
   paymentMethods: uniqueBy(
     list(account.paymentMethods)
-      .filter((payment) => payment && typeof payment === 'object')
+      .filter(isObject)
       .map(normalizeSavedPayment)
       .filter((payment) => payment.id),
     (payment) => String(payment.id),
@@ -89,104 +117,82 @@ export const normalizeAccountState = (account = {}) => ({
   cartItems: uniqueBy(
     list(account.cartItems)
       .filter((item) => item?.productId !== null && item?.productId !== undefined)
-      .map((item) => ({
-        productId: text(item.productId, 100),
-        ...(item.variantId ? { variantId: text(item.variantId, 100) } : {}),
-        quantity: Math.max(1, Math.min(100, Number(item.quantity) || 1)),
-      }))
+      .map(normalizeCartItem)
       .filter((item) => item.productId),
-    (item) => variantCartKey(item.productId, item.variantId),
+    cartKeyOf,
     ACCOUNT_LIMITS.cart,
   ),
   savedCartItems: uniqueBy(
     list(account.savedCartItems)
-      .map((item) => ({
-        productId: text(item?.productId ?? item, 100),
-        ...(item?.variantId ? { variantId: text(item.variantId, 100) } : {}),
-      }))
-      .filter(
-        (item) => item.productId !== null && item.productId !== undefined,
-      )
+      .map(normalizeSavedCartItem)
       .filter((item) => item.productId),
-    (item) => variantCartKey(item.productId, item.variantId),
+    cartKeyOf,
     ACCOUNT_LIMITS.savedCart,
   ),
 })
 
+export const emptyAccountState = () => normalizeAccountState()
+
+/** Merges a guest session into the signed-in account; guest cart values win on conflicts. */
 export const mergeInitialGuestAccount = (remoteAccount, guestAccount) => {
   const remote = normalizeAccountState(remoteAccount)
   const guest = normalizeAccountState(guestAccount)
   const cartItems = uniqueBy(
     [...remote.cartItems, ...guest.cartItems],
-    (item) => variantCartKey(item.productId, item.variantId),
+    cartKeyOf,
     ACCOUNT_LIMITS.cart,
   )
-  const cartProductIds = new Set(
-    cartItems.map((item) => variantCartKey(item.productId, item.variantId)),
-  )
+  const cartKeys = new Set(cartItems.map(cartKeyOf))
   return normalizeAccountState({
     ...remote,
     wishlistIds: [...remote.wishlistIds, ...guest.wishlistIds],
     cartItems,
     savedCartItems: [...remote.savedCartItems, ...guest.savedCartItems].filter(
-      (item) => !cartProductIds.has(variantCartKey(item.productId, item.variantId)),
+      (item) => !cartKeys.has(cartKeyOf(item)),
     ),
   })
 }
 
-export const emptyAccountState = () => normalizeAccountState()
+/* -------------------------------------------------------------------------- */
+/* Address list operations                                                    */
+/* -------------------------------------------------------------------------- */
 
+/** Normalizes the list and guarantees exactly one default (the first if none is set). */
 export const ensureSingleDefaultAddress = (addresses = []) => {
-  const normalized = normalizeAccountState({ addresses }).addresses
+  const normalized = normalizeAddresses(addresses)
   const defaultIndex = normalized.findIndex((address) => address.isDefault)
-  return normalized.map((address, index) => ({
-    ...address,
-    isDefault: index === (defaultIndex >= 0 ? defaultIndex : 0),
-  }))
+  const activeIndex = defaultIndex >= 0 ? defaultIndex : 0
+  return normalized.map((address, index) => ({ ...address, isDefault: index === activeIndex }))
 }
+
+const withOnlyDefault = (addresses, addressId) =>
+  addresses.map((item) => ({ ...item, isDefault: sameId(item.id, addressId) }))
 
 export const upsertSavedAddress = (addresses, address, newId) => {
-  const savedAddress = normalizeAddress({
-    ...address,
-    id: address.id || newId,
-  })
-  const exists = addresses.some(
-    (item) => String(item.id) === String(savedAddress.id),
-  )
+  const savedAddress = normalizeAddress({ ...address, id: address.id || newId })
+  const exists = addresses.some((item) => sameId(item.id, savedAddress.id))
+
   let nextAddresses = exists
-    ? addresses.map((item) =>
-        String(item.id) === String(savedAddress.id) ? savedAddress : item,
-      )
+    ? addresses.map((item) => (sameId(item.id, savedAddress.id) ? savedAddress : item))
     : [...addresses, savedAddress]
   if (savedAddress.isDefault) {
-    nextAddresses = nextAddresses.map((item) => ({
-      ...item,
-      isDefault: String(item.id) === String(savedAddress.id),
-    }))
+    nextAddresses = withOnlyDefault(nextAddresses, savedAddress.id)
   }
   nextAddresses = ensureSingleDefaultAddress(nextAddresses)
+
   return {
     addresses: nextAddresses,
-    savedAddress: nextAddresses.find(
-      (item) => String(item.id) === String(savedAddress.id),
-    ),
+    savedAddress: nextAddresses.find((item) => sameId(item.id, savedAddress.id)),
     existed: exists,
   }
 }
 
 export const removeSavedAddress = (addresses, addressId) =>
-  ensureSingleDefaultAddress(
-    addresses.filter((item) => String(item.id) !== String(addressId)),
-  )
+  ensureSingleDefaultAddress(addresses.filter((item) => !sameId(item.id, addressId)))
 
 export const setDefaultSavedAddress = (addresses, addressId) => {
-  if (!addresses.some((item) => String(item.id) === String(addressId))) {
+  if (!addresses.some((item) => sameId(item.id, addressId))) {
     return ensureSingleDefaultAddress(addresses)
   }
-  return ensureSingleDefaultAddress(
-    addresses.map((item) => ({
-      ...item,
-      isDefault: String(item.id) === String(addressId),
-    })),
-  )
+  return ensureSingleDefaultAddress(withOnlyDefault(addresses, addressId))
 }

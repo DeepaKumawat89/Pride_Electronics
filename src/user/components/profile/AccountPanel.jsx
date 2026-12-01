@@ -26,7 +26,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import SelectMenu from '../../../components/ui/SelectMenu'
 import { useAnchoredPopover } from '../../../hooks/useAnchoredPopover'
@@ -50,6 +50,16 @@ import { initialInvoiceSettings } from '../../../data/invoice'
 import { getOrderDeliverySnapshot } from '../../../utils/orderDelivery'
 import { getOrderDisplayId } from '../../../utils/orderIdentifiers'
 import { getOrderPlacedMoment } from '../../../utils/orderTimestamps'
+
+/* -------------------------------------------------------------------------- */
+/* Constants                                                                  */
+/* -------------------------------------------------------------------------- */
+
+const DAY_MS = 86400000
+const FLASH_DURATION_MS = 2000
+const MAX_PHOTO_BYTES = 2 * 1024 * 1024
+const MAX_CART_QUANTITY = 100
+const LOW_STOCK_THRESHOLD = 10
 
 const genderOptions = [
   { value: '', label: 'Select gender' },
@@ -88,12 +98,93 @@ const sectionMeta = {
   payment: ['Saved Cards & Wallet', 'Your saved payment preferences', CreditCard],
   coupons: ['Coupons', 'Offers available for your next order', TicketPercent],
 }
+const mobileShortcutIds = ['orders', 'wishlist', 'cart', 'coupons']
+const mobileAccountLinkIds = ['profile', 'address', 'payment']
+const mobileShortcutStyles = [
+  'bg-[#eef4e8] text-[#397a4a]',
+  'bg-[#fff0eb] text-[#e64b28]',
+  'bg-[#fff7df] text-[#b97700]',
+  'bg-[#edf3ea] text-[#536a50]',
+]
+const addressTypeOptions = [
+  ['Home', 'Home'],
+  ['Office', 'Work'],
+  ['Other', 'Other'],
+]
+const paymentTypes = ['UPI', 'Debit Card', 'Credit Card']
+const couponTones = [
+  'bg-[#fff1c9] text-[#765400]',
+  'bg-[#e4f1e7] text-[#366643]',
+  'bg-[#ffe9e2] text-[#b33b20]',
+]
 
 const fieldClass =
   'h-11 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 outline-none transition disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500'
-const orderFilterNow = Date.now()
+const dateInputClass =
+  'mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2 text-[9px] font-bold text-slate-600 outline-none'
 
-function Avatar({ user, size = 'size-12', textSize = 'text-sm' }) {
+/* -------------------------------------------------------------------------- */
+/* Helpers                                                                    */
+/* -------------------------------------------------------------------------- */
+
+const createEmptyAddress = (user) => ({
+  id: '',
+  type: 'Shipping',
+  label: 'Home',
+  fullName: user.name,
+  phone: user.mobile || '',
+  houseFlat: '',
+  street: '',
+  area: '',
+  line1: '',
+  landmark: '',
+  city: '',
+  state: '',
+  pincode: '',
+  isDefault: false,
+})
+
+const createEmptyPayment = (user) => ({
+  id: '',
+  type: 'UPI',
+  holder: user.name,
+  upiId: '',
+  last4: '',
+  expiry: '',
+  isDefault: false,
+})
+
+const removedProductsMessage = (count) =>
+  `${count} ${count === 1 ? 'product is' : 'products are'} no longer available and were removed from your cart.`
+
+const stockMeta = (stock) => {
+  const value = Number(stock)
+  if (value <= 0) return { label: 'Out of stock', tone: 'text-red-600' }
+  if (value < LOW_STOCK_THRESHOLD) return { label: `${stock} left`, tone: 'text-amber-600' }
+  return { label: 'In stock', tone: 'text-emerald-700' }
+}
+
+/** Returns a boolean flag that resets itself after `duration` ms and cleans up on unmount. */
+function useFlash(duration = FLASH_DURATION_MS) {
+  const [active, setActive] = useState(false)
+  const timerRef = useRef(null)
+
+  useEffect(() => () => clearTimeout(timerRef.current), [])
+
+  const trigger = useCallback(() => {
+    clearTimeout(timerRef.current)
+    setActive(true)
+    timerRef.current = setTimeout(() => setActive(false), duration)
+  }, [duration])
+
+  return [active, trigger]
+}
+
+/* -------------------------------------------------------------------------- */
+/* Small shared components                                                    */
+/* -------------------------------------------------------------------------- */
+
+const Avatar = memo(function Avatar({ user, size = 'size-12', textSize = 'text-sm' }) {
   return user.photo ? (
     <img
       src={user.photo}
@@ -107,9 +198,15 @@ function Avatar({ user, size = 'size-12', textSize = 'text-sm' }) {
       {getInitials(user.name)}
     </span>
   )
-}
+})
 
-function HeaderSearch({ value, onChange, placeholder, ariaLabel, focusClassName = '' }) {
+const HeaderSearch = memo(function HeaderSearch({
+  value,
+  onChange,
+  placeholder,
+  ariaLabel,
+  focusClassName = '',
+}) {
   return (
     <div className="relative block min-w-0 flex-1 sm:w-56 sm:flex-none lg:w-64">
       <Search
@@ -137,8 +234,69 @@ function HeaderSearch({ value, onChange, placeholder, ariaLabel, focusClassName 
       )}
     </div>
   )
-}
+})
 
+const Field = memo(function Field({ label, children }) {
+  return (
+    <div>
+      <span className="mb-2 block text-[9px] font-extrabold uppercase tracking-[0.12em] text-slate-400">
+        {label}
+      </span>
+      {children}
+    </div>
+  )
+})
+
+const EmptyState = memo(function EmptyState({ icon: Icon, title, text }) {
+  return (
+    <div className="mx-auto max-w-xl rounded-3xl border border-dashed border-slate-300 bg-[#fafbf8] px-6 py-14 text-center">
+      <span className="mx-auto grid size-14 place-items-center rounded-full bg-[#e5ecd6] text-[#61725c]">
+        <Icon size={23} />
+      </span>
+      <h3 className="mt-4 text-sm font-extrabold">{title}</h3>
+      <p className="mt-1 text-xs leading-5 text-slate-400">{text}</p>
+    </div>
+  )
+})
+
+const StatusBadge = memo(function StatusBadge({ value, kind }) {
+  const normalizedValue = String(value || '').trim().toLowerCase()
+  let color
+  if (kind === 'payment') {
+    if (['paid', 'successful', 'captured'].includes(normalizedValue)) {
+      color = 'bg-emerald-50 text-emerald-700'
+    } else if (
+      ['failed', 'cancelled', 'refund action required', 'refund failed'].includes(normalizedValue)
+    ) {
+      color = 'bg-red-50 text-red-600'
+    } else if (normalizedValue === 'refunded') {
+      color = 'bg-violet-50 text-violet-700'
+    } else if (normalizedValue === 'partially refunded') {
+      color = 'bg-sky-50 text-sky-700'
+    } else {
+      color = 'bg-amber-50 text-amber-700'
+    }
+  } else if (value === 'Delivered') {
+    color = 'bg-[#e4f1e7] text-[#366643]'
+  } else if (value === 'Cancelled') {
+    color = 'bg-red-50 text-red-600'
+  } else {
+    color = 'bg-amber-50 text-amber-700'
+  }
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[8px] font-extrabold uppercase tracking-wider ${color}`}
+    >
+      <span className="size-1.5 rounded-full bg-current opacity-70" />
+      {value}
+    </span>
+  )
+})
+
+/* -------------------------------------------------------------------------- */
+/* Order filter                                                               */
+/* -------------------------------------------------------------------------- */
 
 function OrderFilter({
   dateRange,
@@ -153,8 +311,7 @@ function OrderFilter({
   const [open, setOpen] = useState(false)
   const triggerRef = useRef(null)
   const menuRef = useRef(null)
-  const activeFilterCount =
-    Number(dateRange !== 'all') + Number(status !== 'All')
+  const activeFilterCount = Number(dateRange !== 'all') + Number(status !== 'All')
 
   const position = useAnchoredPopover({
     open,
@@ -167,6 +324,13 @@ function OrderFilter({
     panelHeight: 410,
     flipVertical: true,
   })
+
+  const clearFilters = () => {
+    onDateRangeChange('all')
+    onCustomDateFromChange('')
+    onCustomDateToChange('')
+    onStatusChange('All')
+  }
 
   return (
     <>
@@ -216,8 +380,26 @@ function OrderFilter({
               </div>
               {dateRange === 'custom' && (
                 <div className="mt-2 grid grid-cols-2 gap-2">
-                  <label className="text-[8px] font-bold uppercase tracking-wider text-slate-400">From<input type="date" value={customDateFrom} max={customDateTo || undefined} onChange={(event) => onCustomDateFromChange(event.target.value)} className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2 text-[9px] font-bold text-slate-600 outline-none" /></label>
-                  <label className="text-[8px] font-bold uppercase tracking-wider text-slate-400">To<input type="date" value={customDateTo} min={customDateFrom || undefined} onChange={(event) => onCustomDateToChange(event.target.value)} className="mt-1 h-9 w-full rounded-xl border border-slate-200 bg-white px-2 text-[9px] font-bold text-slate-600 outline-none" /></label>
+                  <label className="text-[8px] font-bold uppercase tracking-wider text-slate-400">
+                    From
+                    <input
+                      type="date"
+                      value={customDateFrom}
+                      max={customDateTo || undefined}
+                      onChange={(event) => onCustomDateFromChange(event.target.value)}
+                      className={dateInputClass}
+                    />
+                  </label>
+                  <label className="text-[8px] font-bold uppercase tracking-wider text-slate-400">
+                    To
+                    <input
+                      type="date"
+                      value={customDateTo}
+                      min={customDateFrom || undefined}
+                      onChange={(event) => onCustomDateToChange(event.target.value)}
+                      className={dateInputClass}
+                    />
+                  </label>
                 </div>
               )}
             </div>
@@ -228,16 +410,16 @@ function OrderFilter({
               </p>
               <div className={`mt-2 overflow-y-auto pr-1 ${dateRange === 'custom' ? 'max-h-20' : 'max-h-32'}`}>
                 <div className="flex flex-wrap gap-2">
-                {orderStatusOptions.map((item) => (
-                  <button
-                    key={item}
-                    type="button"
-                    onClick={() => onStatusChange(item)}
-                    className={`rounded-full px-3 py-2 text-[9px] font-extrabold transition ${status === item ? 'bg-[#253329] text-white' : 'bg-[#f4f7ef] text-slate-600 hover:bg-[#e9efe4]'}`}
-                  >
-                    {item}
-                  </button>
-                ))}
+                  {orderStatusOptions.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => onStatusChange(item)}
+                      className={`rounded-full px-3 py-2 text-[9px] font-extrabold transition ${status === item ? 'bg-[#253329] text-white' : 'bg-[#f4f7ef] text-slate-600 hover:bg-[#e9efe4]'}`}
+                    >
+                      {item}
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
@@ -246,12 +428,7 @@ function OrderFilter({
               <button
                 type="button"
                 disabled={!activeFilterCount}
-                onClick={() => {
-                  onDateRangeChange('all')
-                  onCustomDateFromChange('')
-                  onCustomDateToChange('')
-                  onStatusChange('All')
-                }}
+                onClick={clearFilters}
                 className="text-[9px] font-extrabold text-[#ff5c35] disabled:opacity-35"
               >
                 Clear filters
@@ -270,6 +447,10 @@ function OrderFilter({
     </>
   )
 }
+
+/* -------------------------------------------------------------------------- */
+/* Main panel                                                                 */
+/* -------------------------------------------------------------------------- */
 
 export default function AccountPanel({
   section,
@@ -319,12 +500,26 @@ export default function AccountPanel({
   const [orderCustomDateFrom, setOrderCustomDateFrom] = useState('')
   const [orderCustomDateTo, setOrderCustomDateTo] = useState('')
   const [orderStatus, setOrderStatus] = useState('All')
-  const [orderDetailsOpen, setOrderDetailsOpen] = useState(
+  const [orderDetailsOpen, setOrderDetailsOpen] = useState(() =>
     Boolean(initialOrderId && orders.some((order) => order.id === initialOrderId)),
   )
   const contentViewportRef = useRef(null)
   const contentRef = useRef(null)
 
+  const mobileAccountHomeOpen = section === 'profile' && !mobileProfileDetailsOpen
+
+  const scrollContentToTop = useCallback(() => {
+    contentViewportRef.current?.scrollTo({ top: 0 })
+  }, [])
+
+  const syncScrolledState = useCallback(() => {
+    const viewport = contentViewportRef.current
+    if (!viewport) return
+    const hasMoreContent = viewport.scrollHeight > viewport.clientHeight + 1
+    setContentScrolled(hasMoreContent && viewport.scrollTop > 0)
+  }, [])
+
+  // Lock page scroll and close on Escape while the panel is open.
   useEffect(() => {
     if (!section) return undefined
     const previousOverflow = document.body.style.overflow
@@ -341,6 +536,7 @@ export default function AccountPanel({
     }
   }, [section, onClose])
 
+  // Reset scroll on section change and track content size for the header tint.
   useEffect(() => {
     const viewport = contentViewportRef.current
     const content = contentRef.current
@@ -348,28 +544,59 @@ export default function AccountPanel({
 
     viewport.scrollTop = 0
     setContentScrolled(false)
-
-    const updateScrolledState = () => {
-      const hasMoreContent =
-        viewport.scrollHeight > viewport.clientHeight + 1
-      setContentScrolled(hasMoreContent && viewport.scrollTop > 0)
-    }
-
-    updateScrolledState()
+    syncScrolledState()
 
     if (typeof ResizeObserver === 'undefined') return undefined
 
-    const resizeObserver = new ResizeObserver(updateScrolledState)
+    const resizeObserver = new ResizeObserver(syncScrolledState)
     resizeObserver.observe(viewport)
     if (content) resizeObserver.observe(content)
-
     return () => resizeObserver.disconnect()
-  }, [section])
+  }, [section, syncScrolledState])
+
+  const handleSectionChange = useCallback(
+    (nextSection) => {
+      setOrderDetailsOpen(false)
+      setMobileProfileDetailsOpen(false)
+      onSectionChange(nextSection)
+    },
+    [onSectionChange],
+  )
+
+  const handleClose = useCallback(() => {
+    setOrderDetailsOpen(false)
+    onClose()
+  }, [onClose])
+
+  const handleMobileBack = useCallback(() => {
+    setOrderDetailsOpen(false)
+    if (mobileAccountHomeOpen) {
+      onClose()
+      return
+    }
+    setMobileProfileDetailsOpen(false)
+    scrollContentToTop()
+    if (section !== 'profile') onSectionChange('profile')
+  }, [mobileAccountHomeOpen, onClose, onSectionChange, scrollContentToTop, section])
+
+  const openLogout = useCallback(() => setLogoutOpen(true), [])
+  const closeLogout = useCallback(() => setLogoutOpen(false), [])
+
+  const handleOpenProfile = useCallback(() => {
+    setMobileProfileDetailsOpen(true)
+    scrollContentToTop()
+  }, [scrollContentToTop])
+
+  const handleProfileSectionChange = useCallback(
+    (nextSection) => {
+      setMobileProfileDetailsOpen(false)
+      onSectionChange(nextSection)
+    },
+    [onSectionChange],
+  )
 
   if (!section) return null
   const [title, subtitle, SectionIcon] = sectionMeta[section]
-  const mobileAccountHomeOpen =
-    section === 'profile' && !mobileProfileDetailsOpen
 
   return (
     <div className="fixed inset-0 z-50 isolate overflow-hidden bg-[#f7f8f5] sm:bg-[#dcebdd]" role="dialog" aria-modal="true" aria-label="Customer account">
@@ -380,92 +607,71 @@ export default function AccountPanel({
         <AccountNavigation
           section={section}
           user={user}
-          onSectionChange={(nextSection) => {
-            setOrderDetailsOpen(false)
-            setMobileProfileDetailsOpen(false)
-            onSectionChange(nextSection)
-          }}
-          onClose={() => {
-            setOrderDetailsOpen(false)
-            onClose()
-          }}
-          onMobileBack={() => {
-            setOrderDetailsOpen(false)
-            if (mobileAccountHomeOpen) {
-              onClose()
-              return
-            }
-            setMobileProfileDetailsOpen(false)
-            contentViewportRef.current?.scrollTo({ top: 0 })
-            if (section !== 'profile') onSectionChange('profile')
-          }}
+          onSectionChange={handleSectionChange}
+          onClose={handleClose}
+          onMobileBack={handleMobileBack}
           mobileAccountHomeOpen={mobileAccountHomeOpen}
-          onLogout={() => setLogoutOpen(true)}
+          onLogout={openLogout}
         />
 
         <main className="min-h-0 min-w-0 flex-1">
           <div className="flex h-full flex-col overflow-hidden bg-[#f7f8f5] sm:rounded-[24px] sm:bg-white sm:shadow-[0_24px_70px_rgba(40,68,48,0.14)] md:rounded-[30px]">
             {!(section === 'orders' && orderDetailsOpen) && (
               <header
-                className={`${['orders', 'wishlist'].includes(section) ? 'flex' : 'hidden sm:flex'} shrink-0 flex-wrap items-center gap-3 border-b px-4 py-3 transition-colors duration-300 sm:px-7 sm:py-5 lg:px-9 ${contentScrolled ? 'border-[#dce7d5] bg-[#eef4e8]' : 'border-slate-100 bg-[#f7f8f5] sm:bg-white'}`}
+                className={`${section === 'orders' || section === 'wishlist' ? 'flex' : 'hidden sm:flex'} shrink-0 flex-wrap items-center gap-3 border-b px-4 py-3 transition-colors duration-300 sm:px-7 sm:py-5 lg:px-9 ${contentScrolled ? 'border-[#dce7d5] bg-[#eef4e8]' : 'border-slate-100 bg-[#f7f8f5] sm:bg-white'}`}
               >
-              <div className="hidden min-w-0 flex-1 items-center gap-3 sm:flex">
-                <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[#eff3e7] text-[#536a50]">
-                  <SectionIcon size={20} />
-                </span>
-                <span className="min-w-0 flex-1">
-                  <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-950 sm:text-xl">
-                    {title}
-                  </h1>
-                  <p className="truncate text-[10px] text-slate-400 sm:text-[11px]">
-                    {subtitle}
-                  </p>
-                </span>
-              </div>
-
-              {section === 'wishlist' && (
-                <div className="ml-auto flex w-full min-w-0 justify-end sm:w-auto">
-                  <HeaderSearch
-                    value={wishlistQuery}
-                    onChange={setWishlistQuery}
-                    placeholder="Search wishlist"
-                    ariaLabel="Search wishlist"
-                  />
+                <div className="hidden min-w-0 flex-1 items-center gap-3 sm:flex">
+                  <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[#eff3e7] text-[#536a50]">
+                    <SectionIcon size={20} />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <h1 className="truncate text-lg font-extrabold tracking-tight text-slate-950 sm:text-xl">
+                      {title}
+                    </h1>
+                    <p className="truncate text-[10px] text-slate-400 sm:text-[11px]">
+                      {subtitle}
+                    </p>
+                  </span>
                 </div>
-              )}
 
-              {section === 'orders' && (
-                <div className="ml-auto flex w-full min-w-0 gap-2 sm:w-auto">
-                  <HeaderSearch
-                    value={orderQuery}
-                    onChange={setOrderQuery}
-                    placeholder="Search orders"
-                    ariaLabel="Search orders"
-                    focusClassName="orders-search-input"
-                  />
-                  <OrderFilter
-                    dateRange={orderDateRange}
-                    onDateRangeChange={setOrderDateRange}
-                    customDateFrom={orderCustomDateFrom}
-                    onCustomDateFromChange={setOrderCustomDateFrom}
-                    customDateTo={orderCustomDateTo}
-                    onCustomDateToChange={setOrderCustomDateTo}
-                    status={orderStatus}
-                    onStatusChange={setOrderStatus}
-                  />
-                </div>
-              )}
+                {section === 'wishlist' && (
+                  <div className="ml-auto flex w-full min-w-0 justify-end sm:w-auto">
+                    <HeaderSearch
+                      value={wishlistQuery}
+                      onChange={setWishlistQuery}
+                      placeholder="Search wishlist"
+                      ariaLabel="Search wishlist"
+                    />
+                  </div>
+                )}
+
+                {section === 'orders' && (
+                  <div className="ml-auto flex w-full min-w-0 gap-2 sm:w-auto">
+                    <HeaderSearch
+                      value={orderQuery}
+                      onChange={setOrderQuery}
+                      placeholder="Search orders"
+                      ariaLabel="Search orders"
+                      focusClassName="orders-search-input"
+                    />
+                    <OrderFilter
+                      dateRange={orderDateRange}
+                      onDateRangeChange={setOrderDateRange}
+                      customDateFrom={orderCustomDateFrom}
+                      onCustomDateFromChange={setOrderCustomDateFrom}
+                      customDateTo={orderCustomDateTo}
+                      onCustomDateToChange={setOrderCustomDateTo}
+                      status={orderStatus}
+                      onStatusChange={setOrderStatus}
+                    />
+                  </div>
+                )}
               </header>
             )}
 
             <div
               ref={contentViewportRef}
-              onScroll={(event) => {
-                const viewport = event.currentTarget
-                const hasMoreContent =
-                  viewport.scrollHeight > viewport.clientHeight + 1
-                setContentScrolled(hasMoreContent && viewport.scrollTop > 0)
-              }}
+              onScroll={syncScrolledState}
               className="flex-1 overflow-y-auto bg-transparent p-4 pb-24 sm:bg-white sm:p-7 lg:p-9"
             >
               <div ref={contentRef}>
@@ -474,15 +680,9 @@ export default function AccountPanel({
                     user={user}
                     onUpdateUser={onUpdateUser}
                     mobileAccountHomeOpen={mobileAccountHomeOpen}
-                    onOpenProfile={() => {
-                      setMobileProfileDetailsOpen(true)
-                      contentViewportRef.current?.scrollTo({ top: 0 })
-                    }}
-                    onSectionChange={(nextSection) => {
-                      setMobileProfileDetailsOpen(false)
-                      onSectionChange(nextSection)
-                    }}
-                    onLogout={() => setLogoutOpen(true)}
+                    onOpenProfile={handleOpenProfile}
+                    onSectionChange={handleProfileSectionChange}
+                    onLogout={openLogout}
                   />
                 )}
                 {section === 'wishlist' && (
@@ -510,9 +710,7 @@ export default function AccountPanel({
                     onCustomDateToChange={setOrderCustomDateTo}
                     status={orderStatus}
                     onStatusChange={setOrderStatus}
-                    onNavigate={() =>
-                      contentViewportRef.current?.scrollTo({ top: 0 })
-                    }
+                    onNavigate={scrollContentToTop}
                     onDetailsChange={setOrderDetailsOpen}
                     onCreateReturnRequest={onCreateReturnRequest}
                     onCancelOrder={onCancelOrder}
@@ -564,16 +762,17 @@ export default function AccountPanel({
       </div>
 
       {logoutOpen && (
-        <LogoutConfirmation
-          onCancel={() => setLogoutOpen(false)}
-          onConfirm={onLogout}
-        />
+        <LogoutConfirmation onCancel={closeLogout} onConfirm={onLogout} />
       )}
     </div>
   )
 }
 
-function AccountNavigation({
+/* -------------------------------------------------------------------------- */
+/* Navigation                                                                 */
+/* -------------------------------------------------------------------------- */
+
+const AccountNavigation = memo(function AccountNavigation({
   section,
   user,
   onSectionChange,
@@ -582,9 +781,10 @@ function AccountNavigation({
   mobileAccountHomeOpen,
   onLogout,
 }) {
-  const mobileTitle = section === 'profile' && mobileAccountHomeOpen
-    ? 'Account'
-    : sectionMeta[section]?.[0] || 'Your account'
+  const mobileTitle =
+    section === 'profile' && mobileAccountHomeOpen
+      ? 'Account'
+      : sectionMeta[section]?.[0] || 'Your account'
 
   return (
     <aside className="shrink-0 bg-[#f7f8f5] sm:rounded-[24px] sm:bg-white/30 sm:shadow-[0_16px_45px_rgba(40,68,48,0.08)] sm:backdrop-blur-md md:w-64 md:rounded-[28px] lg:w-72">
@@ -682,7 +882,11 @@ function AccountNavigation({
       </nav>
     </aside>
   )
-}
+})
+
+/* -------------------------------------------------------------------------- */
+/* Profile                                                                    */
+/* -------------------------------------------------------------------------- */
 
 function ProfileSection({
   user,
@@ -693,7 +897,7 @@ function ProfileSection({
   onLogout,
 }) {
   const [editing, setEditing] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const [saved, flashSaved] = useFlash()
   const [error, setError] = useState('')
   const [form, setForm] = useState({
     name: user.name || '',
@@ -703,36 +907,55 @@ function ProfileSection({
     gender: user.gender || '',
   })
   const fileRef = useRef(null)
-  const mobileShortcuts = accountMenuItems.filter(({ id }) =>
-    ['orders', 'wishlist', 'cart', 'coupons'].includes(id),
+
+  const mobileShortcuts = useMemo(
+    () => accountMenuItems.filter(({ id }) => mobileShortcutIds.includes(id)),
+    [],
   )
-  const mobileAccountLinks = accountMenuItems.filter(({ id }) =>
-    ['profile', 'address', 'payment'].includes(id),
+  const mobileAccountLinks = useMemo(
+    () => accountMenuItems.filter(({ id }) => mobileAccountLinkIds.includes(id)),
+    [],
   )
 
+  const updateField = (key) => (event) =>
+    setForm((current) => ({ ...current, [key]: event.target.value }))
+
+  const openFilePicker = () => fileRef.current?.click()
+
   const handlePhoto = (event) => {
-    const file = event.target.files?.[0]
+    const input = event.target
+    const file = input.files?.[0]
     if (!file) return
-    if (!file.type.startsWith('image/') || file.size > 2 * 1024 * 1024) {
+    if (!file.type.startsWith('image/') || file.size > MAX_PHOTO_BYTES) {
       setError('Choose a JPG, PNG, or WebP image smaller than 2 MB.')
+      input.value = ''
       return
     }
     const reader = new FileReader()
     reader.onload = () => {
       onUpdateUser({ ...user, photo: reader.result })
       setError('')
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2000)
+      flashSaved()
     }
+    reader.onerror = () => setError('Could not read the selected image. Please try again.')
     reader.readAsDataURL(file)
+    input.value = ''
   }
 
   const saveProfile = (event) => {
     event.preventDefault()
     onUpdateUser({ ...user, ...form })
     setEditing(false)
-    setSaved(true)
-    setTimeout(() => setSaved(false), 2000)
+    flashSaved()
+  }
+
+  const handleMobileEditClick = () => {
+    if (mobileAccountHomeOpen) {
+      setEditing(true)
+      onOpenProfile()
+      return
+    }
+    setEditing((current) => !current)
   }
 
   return (
@@ -746,7 +969,7 @@ function ProfileSection({
             <Avatar user={user} size="size-28" textSize="text-3xl" />
             <button
               type="button"
-              onClick={() => fileRef.current?.click()}
+              onClick={openFilePicker}
               className="absolute bottom-0 right-0 grid size-9 place-items-center rounded-full bg-[#ff5c35] text-white shadow-lg ring-4 ring-[#e5ecd6] transition hover:scale-105"
               aria-label="Change profile photo"
             >
@@ -770,7 +993,7 @@ function ProfileSection({
             <p className="mt-1 truncate text-sm text-[#5d705e]">{user.email}</p>
             <button
               type="button"
-              onClick={() => fileRef.current?.click()}
+              onClick={openFilePicker}
               className="mt-4 inline-flex items-center gap-2 rounded-full bg-white/70 px-4 py-2 text-[10px] font-extrabold text-[#536a50] transition hover:bg-white"
             >
               <Camera size={13} />
@@ -779,14 +1002,7 @@ function ProfileSection({
           </div>
           <button
             type="button"
-            onClick={() => {
-              if (mobileAccountHomeOpen) {
-                setEditing(true)
-                onOpenProfile()
-                return
-              }
-              setEditing((current) => !current)
-            }}
+            onClick={handleMobileEditClick}
             className="inline-flex items-center gap-2 rounded-full bg-[#253329] px-5 py-3 text-xs font-extrabold text-white transition active:bg-[#ff5c35] sm:hidden"
           >
             <Pencil size={14} />
@@ -809,30 +1025,21 @@ function ProfileSection({
             My account
           </h3>
           <div className="mt-5 grid grid-cols-4 gap-2">
-            {mobileShortcuts.map(({ id, label, icon: Icon }, index) => {
-              const shortcutStyle = [
-                'bg-[#eef4e8] text-[#397a4a]',
-                'bg-[#fff0eb] text-[#e64b28]',
-                'bg-[#fff7df] text-[#b97700]',
-                'bg-[#edf3ea] text-[#536a50]',
-              ][index]
-
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => onSectionChange(id)}
-                  className="group flex min-w-0 flex-col items-center gap-2 text-center"
-                >
-                  <span className={`grid size-12 place-items-center rounded-2xl transition group-active:scale-95 ${shortcutStyle}`}>
-                    <Icon size={20} />
-                  </span>
-                  <span className="w-full truncate text-[9px] font-bold text-slate-600">
-                    {label}
-                  </span>
-                </button>
-              )
-            })}
+            {mobileShortcuts.map(({ id, label, icon: Icon }, index) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => onSectionChange(id)}
+                className="group flex min-w-0 flex-col items-center gap-2 text-center"
+              >
+                <span className={`grid size-12 place-items-center rounded-2xl transition group-active:scale-95 ${mobileShortcutStyles[index]}`}>
+                  <Icon size={20} />
+                </span>
+                <span className="w-full truncate text-[9px] font-bold text-slate-600">
+                  {label}
+                </span>
+              </button>
+            ))}
           </div>
         </div>
 
@@ -841,7 +1048,7 @@ function ProfileSection({
             <button
               key={id}
               type="button"
-              onClick={() => id === 'profile' ? onOpenProfile() : onSectionChange(id)}
+              onClick={() => (id === 'profile' ? onOpenProfile() : onSectionChange(id))}
               className="flex w-full items-center gap-3 rounded-2xl px-3 py-3 text-left transition active:bg-[#f4f7ef]"
             >
               <span className="grid size-9 place-items-center rounded-xl bg-[#f4f7ef] text-[#647765]">
@@ -865,12 +1072,12 @@ function ProfileSection({
         </button>
       </div>
       {error && (
-        <p className="rounded-2xl bg-red-50 px-4 py-3 text-xs font-semibold text-red-600">
+        <p role="alert" className="rounded-2xl bg-red-50 px-4 py-3 text-xs font-semibold text-red-600">
           {error}
         </p>
       )}
       {saved && (
-        <p className="flex items-center gap-2 rounded-2xl bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-700">
+        <p role="status" className="flex items-center gap-2 rounded-2xl bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-700">
           <CheckCircle2 size={15} />
           Profile updated successfully.
         </p>
@@ -893,9 +1100,7 @@ function ProfileSection({
               required
               disabled={!editing}
               value={form.name}
-              onChange={(event) =>
-                setForm({ ...form, name: event.target.value })
-              }
+              onChange={updateField('name')}
               className={fieldClass}
             />
           </Field>
@@ -905,9 +1110,7 @@ function ProfileSection({
               disabled={!editing}
               type="email"
               value={form.email}
-              onChange={(event) =>
-                setForm({ ...form, email: event.target.value })
-              }
+              onChange={updateField('email')}
               className={fieldClass}
             />
           </Field>
@@ -917,9 +1120,7 @@ function ProfileSection({
               type="tel"
               placeholder="Add mobile number"
               value={form.mobile}
-              onChange={(event) =>
-                setForm({ ...form, mobile: event.target.value })
-              }
+              onChange={updateField('mobile')}
               className={fieldClass}
             />
           </Field>
@@ -928,9 +1129,7 @@ function ProfileSection({
               disabled={!editing}
               type="date"
               value={form.dob}
-              onChange={(event) =>
-                setForm({ ...form, dob: event.target.value })
-              }
+              onChange={updateField('dob')}
               className={fieldClass}
             />
           </Field>
@@ -938,7 +1137,7 @@ function ProfileSection({
             <SelectMenu
               disabled={!editing}
               value={form.gender}
-              onChange={(gender) => setForm({ ...form, gender })}
+              onChange={(gender) => setForm((current) => ({ ...current, gender }))}
               options={genderOptions}
               ariaLabel="Gender"
               buttonClassName={fieldClass}
@@ -958,16 +1157,94 @@ function ProfileSection({
   )
 }
 
-function Field({ label, children }) {
+/* -------------------------------------------------------------------------- */
+/* Wishlist                                                                   */
+/* -------------------------------------------------------------------------- */
+
+const WishlistCard = memo(function WishlistCard({ product, onRemove, onView, onAdd }) {
+  const stock = stockMeta(product.stock)
+  const outOfStock = Number(product.stock) <= 0
+  const basePrice = getProductBasePrice(product)
+
   return (
-    <div>
-      <span className="mb-2 block text-[9px] font-extrabold uppercase tracking-[0.12em] text-slate-400">
-        {label}
-      </span>
-      {children}
-    </div>
+    <article className="group flex min-w-0 flex-col overflow-hidden rounded-[26px] border border-slate-100 bg-[#fafbf8] shadow-[0_8px_28px_rgba(15,23,42,0.04)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_20px_45px_rgba(40,68,48,0.14)]">
+      <button
+        type="button"
+        onClick={() => onView(product)}
+        className="relative block aspect-[4/3] w-full overflow-hidden bg-slate-100 text-left"
+      >
+        <img
+          src={product.image}
+          alt={product.name}
+          loading="lazy"
+          decoding="async"
+          className="size-full object-cover transition duration-500 group-hover:scale-105"
+        />
+        <span className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-slate-950/35 to-transparent" />
+        <span className="absolute left-3 top-3 rounded-full bg-white/90 px-3 py-1.5 text-[8px] font-extrabold uppercase tracking-wider text-slate-700 backdrop-blur">
+          {product.badge || product.category}
+        </span>
+        <span className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-slate-800 shadow-lg transition sm:translate-y-2 sm:opacity-0 sm:group-hover:translate-y-0 sm:group-hover:opacity-100">
+          <Eye size={12} />
+          Quick details
+        </span>
+      </button>
+      <div className="flex flex-1 flex-col p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-2">
+          <p className="text-[8px] font-extrabold uppercase tracking-[0.14em] text-[#75916f]">
+            {product.category}
+          </p>
+          <span className={`text-[8px] font-extrabold ${stock.tone}`}>{stock.label}</span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onView(product)}
+          className="mt-2 line-clamp-2 min-h-11 text-left text-sm font-extrabold leading-[1.4] text-slate-900 transition hover:text-[#ff5c35]"
+        >
+          {product.name}
+        </button>
+        <div className="mt-1.5 flex items-center gap-1 text-[9px] font-bold text-slate-500">
+          {product.reviewsCount > 0 ? (
+            <>
+              <Star size={11} className="fill-[#ffb000] text-[#ffb000]" />
+              <span className="text-slate-700">{Number(product.rating || 0).toFixed(1)}</span>
+              <span className="font-medium text-slate-400">
+                ({product.reviewsCount} review{product.reviewsCount === 1 ? '' : 's'})
+              </span>
+            </>
+          ) : (
+            <span className="font-semibold text-slate-400">No reviews yet</span>
+          )}
+        </div>
+        <div className="mt-3 flex items-baseline gap-2">
+          <strong className="text-base text-slate-950">
+            {hasValidPrice(basePrice) ? `${formatCurrency(basePrice)} (Excl. GST)` : 'Price unavailable'}
+          </strong>
+        </div>
+        <div className="mt-auto flex gap-2 border-t border-slate-100 pt-4">
+          <button
+            type="button"
+            onClick={() => onRemove(product.id)}
+            className="grid size-11 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-slate-400 transition hover:border-red-200 hover:bg-red-50 hover:text-red-500"
+            aria-label={`Remove ${product.name} from wishlist`}
+          >
+            <Trash2 size={15} />
+          </button>
+          <button
+            type="button"
+            disabled={outOfStock || !hasValidPrice(product.price)}
+            onClick={() => onAdd(product)}
+            className="flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-[#253329] px-4 text-[10px] font-extrabold text-white transition hover:bg-[#ff5c35] disabled:cursor-not-allowed disabled:bg-slate-300"
+            aria-label={`Add ${product.name} to cart`}
+          >
+            <ShoppingBag size={14} />
+            {outOfStock ? 'Out of stock' : 'Add to cart'}
+          </button>
+        </div>
+      </div>
+    </article>
   )
-}
+})
 
 function WishlistSection({ products, query, onRemove, onView, onAdd }) {
   const filteredProducts = useMemo(() => {
@@ -981,7 +1258,7 @@ function WishlistSection({ products, query, onRemove, onView, onAdd }) {
     )
   }, [products, query])
 
-  if (!products.length)
+  if (!products.length) {
     return (
       <EmptyState
         icon={Heart}
@@ -989,14 +1266,12 @@ function WishlistSection({ products, query, onRemove, onView, onAdd }) {
         text="Tap the heart on a product to save it here."
       />
     )
+  }
 
   return (
     <div className="mx-auto max-w-6xl">
       {query && (
-        <p
-          className="mb-4 text-[10px] font-bold text-slate-400"
-          aria-live="polite"
-        >
+        <p className="mb-4 text-[10px] font-bold text-slate-400" aria-live="polite">
           Showing{' '}
           <strong className="text-slate-700">{filteredProducts.length}</strong>{' '}
           of {products.length} saved items
@@ -1006,91 +1281,13 @@ function WishlistSection({ products, query, onRemove, onView, onAdd }) {
       {filteredProducts.length ? (
         <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {filteredProducts.map((product) => (
-            <article
+            <WishlistCard
               key={product.id}
-              className="group flex min-w-0 flex-col overflow-hidden rounded-[26px] border border-slate-100 bg-[#fafbf8] shadow-[0_8px_28px_rgba(15,23,42,0.04)] transition duration-300 hover:-translate-y-1 hover:shadow-[0_20px_45px_rgba(40,68,48,0.14)]"
-            >
-            <button
-              type="button"
-              onClick={() => onView(product)}
-              className="relative block aspect-[4/3] w-full overflow-hidden bg-slate-100 text-left"
-            >
-              <img
-                src={product.image}
-                alt={product.name}
-                className="size-full object-cover transition duration-500 group-hover:scale-105"
-              />
-              <span className="absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-slate-950/35 to-transparent" />
-              <span className="absolute left-3 top-3 rounded-full bg-white/90 px-3 py-1.5 text-[8px] font-extrabold uppercase tracking-wider text-slate-700 backdrop-blur">
-                {product.badge || product.category}
-              </span>
-              <span className="absolute bottom-3 left-3 flex items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-slate-800 shadow-lg transition sm:translate-y-2 sm:opacity-0 sm:group-hover:translate-y-0 sm:group-hover:opacity-100">
-                <Eye size={12} />
-                Quick details
-              </span>
-            </button>
-            <div className="flex flex-1 flex-col p-4 sm:p-5">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[8px] font-extrabold uppercase tracking-[0.14em] text-[#75916f]">
-                  {product.category}
-                </p>
-                <span
-                  className={`text-[8px] font-extrabold ${Number(product.stock) <= 0 ? 'text-red-600' : Number(product.stock) < 10 ? 'text-amber-600' : 'text-emerald-700'}`}
-                >
-                  {Number(product.stock) <= 0
-                    ? 'Out of stock'
-                    : Number(product.stock) < 10
-                      ? `${product.stock} left`
-                      : 'In stock'}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => onView(product)}
-                className="mt-2 line-clamp-2 min-h-11 text-left text-sm font-extrabold leading-[1.4] text-slate-900 transition hover:text-[#ff5c35]"
-              >
-                {product.name}
-              </button>
-              <div className="mt-1.5 flex items-center gap-1 text-[9px] font-bold text-slate-500">
-                {product.reviewsCount > 0 ? (
-                  <>
-                    <Star size={11} className="fill-[#ffb000] text-[#ffb000]" />
-                    <span className="text-slate-700">{Number(product.rating || 0).toFixed(1)}</span>
-                    <span className="font-medium text-slate-400">
-                      ({product.reviewsCount} review{product.reviewsCount === 1 ? '' : 's'})
-                    </span>
-                  </>
-                ) : (
-                  <span className="font-semibold text-slate-400">No reviews yet</span>
-                )}
-              </div>
-              <div className="mt-3 flex items-baseline gap-2">
-                <strong className="text-base text-slate-950">
-                  {hasValidPrice(getProductBasePrice(product)) ? `${formatCurrency(getProductBasePrice(product))} (Excl. GST)` : 'Price unavailable'}
-                </strong>
-              </div>
-              <div className="mt-auto flex gap-2 border-t border-slate-100 pt-4">
-                <button
-                  type="button"
-                  onClick={() => onRemove(product.id)}
-                  className="grid size-11 shrink-0 place-items-center rounded-full border border-slate-200 bg-white text-slate-400 transition hover:border-red-200 hover:bg-red-50 hover:text-red-500"
-                  aria-label={`Remove ${product.name} from wishlist`}
-                >
-                  <Trash2 size={15} />
-                </button>
-                <button
-                  type="button"
-                  disabled={Number(product.stock) <= 0 || !hasValidPrice(product.price)}
-                  onClick={() => onAdd(product)}
-                  className="flex h-11 flex-1 items-center justify-center gap-2 rounded-full bg-[#253329] px-4 text-[10px] font-extrabold text-white transition hover:bg-[#ff5c35] disabled:cursor-not-allowed disabled:bg-slate-300"
-                  aria-label={`Add ${product.name} to cart`}
-                >
-                  <ShoppingBag size={14} />
-                  {Number(product.stock) <= 0 ? 'Out of stock' : 'Add to cart'}
-                </button>
-              </div>
-            </div>
-            </article>
+              product={product}
+              onRemove={onRemove}
+              onView={onView}
+              onAdd={onAdd}
+            />
           ))}
         </div>
       ) : (
@@ -1103,6 +1300,10 @@ function WishlistSection({ products, query, onRemove, onView, onAdd }) {
     </div>
   )
 }
+
+/* -------------------------------------------------------------------------- */
+/* Orders                                                                     */
+/* -------------------------------------------------------------------------- */
 
 function OrdersSection({
   orders,
@@ -1130,31 +1331,42 @@ function OrdersSection({
     () => orders.find((order) => order.id === initialOrderId)?.id || null,
   )
   const selectedOrder = orders.find((order) => order.id === selectedOrderId)
-  const filtered = useMemo(
-    () =>
-      orders.filter((order) => {
-        const matchesQuery =
-          !query ||
-          `${order.id} ${order.orderNumber || ''} ${order.invoiceNumber || ''} ${order.items?.map((item) => item.productName).join(' ')}`
-            .toLowerCase()
-            .includes(query.toLowerCase())
-        const matchesStatus = status === 'All' || order.status === status
-        const orderDate = new Date(`${order.date}T12:00:00`).getTime()
-        const days = Number(dateRange)
-        const fromDate = customDateFrom
-          ? new Date(`${customDateFrom}T00:00:00`).getTime()
-          : -Infinity
-        const toDate = customDateTo
-          ? new Date(`${customDateTo}T23:59:59`).getTime()
-          : Infinity
-        const matchesDate =
-          dateRange === 'all' ||
-          (dateRange === 'custom'
-            ? orderDate >= fromDate && orderDate <= toDate
-            : orderFilterNow - orderDate <= days * 86400000)
-        return matchesQuery && matchesStatus && matchesDate
-      }),
-    [orders, query, status, dateRange, customDateFrom, customDateTo],
+
+  const filtered = useMemo(() => {
+    const now = Date.now()
+    const normalizedQuery = query.toLowerCase()
+    const days = Number(dateRange)
+    const fromDate = customDateFrom
+      ? new Date(`${customDateFrom}T00:00:00`).getTime()
+      : -Infinity
+    const toDate = customDateTo
+      ? new Date(`${customDateTo}T23:59:59`).getTime()
+      : Infinity
+
+    return orders.filter((order) => {
+      if (status !== 'All' && order.status !== status) return false
+
+      if (query) {
+        const haystack =
+          `${order.id} ${order.orderNumber || ''} ${order.invoiceNumber || ''} ${order.items?.map((item) => item.productName).join(' ')}`.toLowerCase()
+        if (!haystack.includes(normalizedQuery)) return false
+      }
+
+      if (dateRange === 'all') return true
+      const orderDate = new Date(`${order.date}T12:00:00`).getTime()
+      return dateRange === 'custom'
+        ? orderDate >= fromDate && orderDate <= toDate
+        : now - orderDate <= days * DAY_MS
+    })
+  }, [orders, query, status, dateRange, customDateFrom, customDateTo])
+
+  const handleSelect = useCallback(
+    (orderId) => {
+      setSelectedOrderId(orderId)
+      onDetailsChange(true)
+      onNavigate()
+    },
+    [onDetailsChange, onNavigate],
   )
 
   if (selectedOrder) {
@@ -1178,6 +1390,8 @@ function OrdersSection({
     )
   }
 
+  const hasActiveFilters = query || status !== 'All' || dateRange !== 'all'
+
   return (
     <div className="mx-auto max-w-6xl">
       <div className="mb-5 flex items-center justify-between">
@@ -1185,7 +1399,7 @@ function OrdersSection({
           Showing <strong className="text-slate-700">{filtered.length}</strong>{' '}
           of {orders.length} orders
         </p>
-        {(query || status !== 'All' || dateRange !== 'all') && (
+        {hasActiveFilters && (
           <button
             type="button"
             onClick={() => {
@@ -1205,15 +1419,7 @@ function OrdersSection({
       {filtered.length ? (
         <div className="space-y-4">
           {filtered.map((order) => (
-            <OrderCard
-              key={order.id}
-              order={order}
-              onSelect={() => {
-                setSelectedOrderId(order.id)
-                onDetailsChange(true)
-                onNavigate()
-              }}
-            />
+            <OrderCard key={order.id} order={order} onSelect={handleSelect} />
           ))}
         </div>
       ) : (
@@ -1227,27 +1433,29 @@ function OrdersSection({
   )
 }
 
-function OrderCard({ order, onSelect }) {
+const OrderCard = memo(function OrderCard({ order, onSelect }) {
   const placedMoment = getOrderPlacedMoment(order)
   const firstItem = order.items?.[0]
-  const pricesExcludeTax = order.pricingModel === 'gst-exclusive-v1' || (
-    Number(order.invoice?.schemaVersion || 0) >= 4 &&
-    order.invoice?.tax?.pricesIncludeTax === false
-  )
+  const pricesExcludeTax =
+    order.pricingModel === 'gst-exclusive-v1' ||
+    (Number(order.invoice?.schemaVersion || 0) >= 4 &&
+      order.invoice?.tax?.pricesIncludeTax === false)
   const delivered = order.status === 'Delivered'
   const cancelled = order.status === 'Cancelled'
   const delivery = getOrderDeliverySnapshot(order)
   const orderDisplayId = getOrderDisplayId(order)
 
+  const open = () => onSelect(order.id)
+
   return (
     <article
       role="button"
       tabIndex={0}
-      onClick={onSelect}
+      onClick={open}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          onSelect()
+          open()
         }
       }}
       aria-label={`Open details for order ${orderDisplayId}`}
@@ -1280,6 +1488,8 @@ function OrderCard({ order, onSelect }) {
           <img
             src={firstItem?.image}
             alt={firstItem?.productName || 'Order product'}
+            loading="lazy"
+            decoding="async"
             className="aspect-square w-full rounded-[20px] object-cover sm:size-28"
           />
           {order.items?.length > 1 && (
@@ -1299,13 +1509,20 @@ function OrderCard({ order, onSelect }) {
             </span>
             <span>
               Price:{' '}
-              <strong className="text-slate-600">{formatCurrency(Number(firstItem?.price) || 0)}{pricesExcludeTax ? ' (Excl. GST)' : ''}</strong>
+              <strong className="text-slate-600">
+                {formatCurrency(Number(firstItem?.price) || 0)}
+                {pricesExcludeTax ? ' (Excl. GST)' : ''}
+              </strong>
             </span>
           </div>
           <div className="mt-3 rounded-xl border border-slate-100 bg-white px-3 py-2.5 text-[9px]">
             <span className="font-bold uppercase tracking-wider text-slate-400">Delivery Method</span>
             <strong className="mt-0.5 block text-slate-700">{delivery?.label || 'Not recorded'}</strong>
-            {delivery?.method === 'office_pickup' && <span className="mt-0.5 block line-clamp-2 text-slate-500">Office No. 237, 2nd Floor, XION Mall, Hinjawadi, Pune – 411057.</span>}
+            {delivery?.method === 'office_pickup' && (
+              <span className="mt-0.5 block line-clamp-2 text-slate-500">
+                Office No. 237, 2nd Floor, XION Mall, Hinjawadi, Pune – 411057.
+              </span>
+            )}
           </div>
           <div
             className={`mt-4 flex w-fit items-center gap-2 rounded-full px-3 py-2 text-[9px] font-bold ${cancelled ? 'bg-red-50 text-red-600' : delivered ? 'bg-emerald-50 text-emerald-700' : 'bg-[#fff1c9] text-[#765400]'}`}
@@ -1349,37 +1566,120 @@ function OrderCard({ order, onSelect }) {
       </div>
     </article>
   )
-}
+})
 
-function StatusBadge({ value, kind }) {
-  const normalizedValue = String(value || '').trim().toLowerCase()
-  const color =
-    kind === 'payment'
-      ? ['paid', 'successful', 'captured'].includes(normalizedValue)
-        ? 'bg-emerald-50 text-emerald-700'
-        : ['failed', 'cancelled', 'refund action required', 'refund failed'].includes(normalizedValue)
-          ? 'bg-red-50 text-red-600'
-          : normalizedValue === 'refunded'
-            ? 'bg-violet-50 text-violet-700'
-            : normalizedValue === 'partially refunded'
-              ? 'bg-sky-50 text-sky-700'
-              : 'bg-amber-50 text-amber-700'
-      : value === 'Delivered'
-        ? 'bg-[#e4f1e7] text-[#366643]'
-        : value === 'Cancelled'
-          ? 'bg-red-50 text-red-600'
-          : 'bg-amber-50 text-amber-700'
+/* -------------------------------------------------------------------------- */
+/* Cart                                                                       */
+/* -------------------------------------------------------------------------- */
+
+const CartItem = memo(function CartItem({
+  item,
+  lineTax,
+  hasCouponDiscount,
+  onChangeQuantity,
+  onSaveForLater,
+  onRemove,
+}) {
+  const { key, product, quantity, priceChanged, quantityAdjusted } = item
+  const tier = getApplicablePricingTier(product, quantity)
+  const minimumOrderQuantity = getProductMinimumOrderQuantity(product)
+  const unitPrice = tier.unitPrice
+  const gstRate = Number(lineTax?.gstRate ?? tier.taxRate ?? 0)
+  const gstAmount = Number(lineTax?.gstAmount || 0)
+  const outOfStock = Number(product.stock) <= 0
+  const priceUnavailable = !hasValidPrice(product.price)
+
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-[8px] font-extrabold uppercase tracking-wider ${color}`}
-    >
-      <span className="size-1.5 rounded-full bg-current opacity-70" />
-      {value}
-    </span>
+    <article className="rounded-[22px] border border-slate-100 bg-[#fafbf8] p-3 transition hover:shadow-md sm:p-4">
+      <div className="flex gap-3 sm:gap-4">
+        <img
+          src={product.image}
+          alt={product.name}
+          loading="lazy"
+          decoding="async"
+          className="size-20 rounded-2xl object-cover sm:size-24"
+        />
+        <div className="min-w-0 flex-1">
+          <p className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400">
+            {product.category}
+          </p>
+          <h3 className="mt-1 line-clamp-2 text-xs font-extrabold leading-5 sm:text-sm">
+            {product.name}
+          </h3>
+          {product.selectedVariantName && (
+            <p className="mt-1 text-[8px] font-extrabold text-[#397a4a]">
+              {product.selectedVariantName}
+              {product.modelNumber ? ` · ${product.modelNumber}` : ''}
+            </p>
+          )}
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-extrabold text-[#ff5c35]">
+            {formatCurrency(unitPrice)} <span className="text-[10px] font-semibold text-slate-400">(Excl. GST)</span>
+            {tier.isBulkTier && (
+              <span className="rounded-full bg-[#e4f1e7] px-2 py-0.5 text-[8px] font-extrabold text-[#366643]">
+                Bulk Tier ({tier.tierLabel})
+              </span>
+            )}
+          </p>
+          <p className="mt-1 text-[10px] font-semibold text-slate-500">
+            GST @ {gstRate.toLocaleString('en-IN', { maximumFractionDigits: 2 })}%:{' '}
+            <span className="font-extrabold text-slate-700">{formatCurrency(gstAmount)}</span>
+            {hasCouponDiscount && (
+              <span className="text-slate-400"> after applicable discount</span>
+            )}
+          </p>
+          <p className="mt-1 text-[9px] font-bold text-[#397a4a]">
+            Minimum order quantity: {minimumOrderQuantity}
+          </p>
+          {(priceChanged || quantityAdjusted || outOfStock || priceUnavailable) && (
+            <div className="mt-2 space-y-1 text-[8px] font-extrabold">
+              {priceChanged && <p className="text-[#397a4a]">Price updated to the latest catalog price</p>}
+              {quantityAdjusted && <p className="text-amber-700">Quantity adjusted to current purchase limits</p>}
+              {outOfStock && <p className="text-red-600">Out of stock — remove or save this item for later</p>}
+              {priceUnavailable && <p className="text-red-600">Current price unavailable — this item cannot be purchased</p>}
+            </div>
+          )}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center rounded-full border border-slate-200 bg-white shadow-sm">
+              <button
+                type="button"
+                disabled={quantity <= minimumOrderQuantity}
+                onClick={() => onChangeQuantity(key, -1)}
+                aria-label={`Decrease quantity of ${product.name}`}
+                className="grid size-8 place-items-center hover:text-[#ff5c35] disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                <Minus size={12} />
+              </button>
+              <span className="w-8 text-center text-xs font-bold">{quantity}</span>
+              <button
+                type="button"
+                disabled={outOfStock || quantity >= Math.min(Number(product.stock), MAX_CART_QUANTITY)}
+                onClick={() => onChangeQuantity(key, 1)}
+                aria-label={`Increase quantity of ${product.name}`}
+                className="grid size-8 place-items-center hover:text-[#ff5c35] disabled:cursor-not-allowed disabled:opacity-30"
+              >
+                <Plus size={12} />
+              </button>
+            </div>
+            <div className="flex items-center gap-3">
+              <button type="button" onClick={() => onSaveForLater(key)} className="flex items-center gap-1.5 text-[9px] font-bold text-slate-400 transition hover:text-[#397a4a]">
+                <Bookmark size={13} /> Save for later
+              </button>
+              <button type="button" onClick={() => onRemove(key)} className="flex items-center gap-1.5 text-[9px] font-bold text-slate-400 transition hover:text-red-500">
+                <Trash2 size={13} /> Remove
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
+        <span className="text-[10px] text-slate-400">
+          Item total ({formatCurrency(unitPrice)} × {quantity}, Excl. GST)
+        </span>
+        <strong className="text-sm">{formatCurrency(unitPrice * quantity)}</strong>
+      </div>
+    </article>
   )
-}
-
-
+})
 
 function CartSection({
   items,
@@ -1400,6 +1700,7 @@ function CartSection({
   const [coupon, setCoupon] = useState('')
   const [appliedCoupon, setAppliedCoupon] = useState('')
   const [couponAttempted, setCouponAttempted] = useState(false)
+
   const pricing = useMemo(
     () =>
       calculateCartPricing(
@@ -1420,21 +1721,24 @@ function CartSection({
       !hasValidPrice(product.price),
   )
   const minimumOrderNotMet = pricing.taxableSubtotal < MINIMUM_ORDER_VALUE
+  const couponApplied = pricing.coupon.status === 'applied'
 
   const applyCoupon = () => {
     setAppliedCoupon(coupon.trim().toUpperCase())
     setCouponAttempted(true)
   }
 
-  if (!items.length)
+  const removedNotice = issues.removedProductCount > 0 && (
+    <CartValidationNotice
+      text={removedProductsMessage(issues.removedProductCount)}
+      onDismiss={onDismissUnavailable}
+    />
+  )
+
+  if (!items.length) {
     return (
       <div className="mx-auto max-w-6xl">
-        {issues.removedProductCount > 0 && (
-          <CartValidationNotice
-            text={`${issues.removedProductCount} ${issues.removedProductCount === 1 ? 'product is' : 'products are'} no longer available and were removed from your cart.`}
-            onDismiss={onDismissUnavailable}
-          />
-        )}
+        {removedNotice}
         <EmptyState
           icon={ShoppingBag}
           title="Your cart is empty"
@@ -1447,189 +1751,97 @@ function CartSection({
         />
       </div>
     )
+  }
+
   return (
     <div className="mx-auto max-w-6xl">
-      {issues.removedProductCount > 0 && (
-        <CartValidationNotice
-          text={`${issues.removedProductCount} ${issues.removedProductCount === 1 ? 'product is' : 'products are'} no longer available and were removed from your cart.`}
-          onDismiss={onDismissUnavailable}
-        />
-      )}
+      {removedNotice}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_320px]">
         <div>
-        <div className="mb-4 flex items-center justify-between">
-          <p className="text-xs font-extrabold text-slate-700">
-            {items.length} {items.length === 1 ? 'product' : 'products'}
-          </p>
-        </div>
-        <div className="space-y-3">
-          {items.map(({ key, product, quantity, priceChanged, quantityAdjusted }, itemIndex) => (
-            <article
-              key={key}
-              className="rounded-[22px] border border-slate-100 bg-[#fafbf8] p-3 transition hover:shadow-md sm:p-4"
-            >
-              <div className="flex gap-3 sm:gap-4">
-                <img
-                  src={product.image}
-                  alt={product.name}
-                  className="size-20 rounded-2xl object-cover sm:size-24"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400">
-                    {product.category}
-                  </p>
-                  <h3 className="mt-1 line-clamp-2 text-xs font-extrabold leading-5 sm:text-sm">
-                    {product.name}
-                  </h3>
-                  {product.selectedVariantName && (
-                    <p className="mt-1 text-[8px] font-extrabold text-[#397a4a]">
-                      {product.selectedVariantName}
-                      {product.modelNumber ? ` · ${product.modelNumber}` : ''}
-                    </p>
-                  )}
-                  {(() => {
-                    const applicableTier = getApplicablePricingTier(product, quantity)
-                    const minimumOrderQuantity = getProductMinimumOrderQuantity(product)
-                    const unitPrice = applicableTier.unitPrice
-                    const itemTax = pricing.lineTaxes[itemIndex]
-                    const gstRate = Number(itemTax?.gstRate ?? applicableTier.taxRate ?? 0)
-                    const gstAmount = Number(itemTax?.gstAmount || 0)
-                    return (
-                      <>
-                        <p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-extrabold text-[#ff5c35]">
-                          {formatCurrency(unitPrice)} <span className="text-[10px] font-semibold text-slate-400">(Excl. GST)</span>
-                          {applicableTier.isBulkTier && (
-                            <span className="rounded-full bg-[#e4f1e7] px-2 py-0.5 text-[8px] font-extrabold text-[#366643]">
-                              Bulk Tier ({applicableTier.tierLabel})
-                            </span>
-                          )}
-                        </p>
-                        <p className="mt-1 text-[10px] font-semibold text-slate-500">
-                          GST @ {gstRate.toLocaleString('en-IN', { maximumFractionDigits: 2 })}%:{' '}
-                          <span className="font-extrabold text-slate-700">{formatCurrency(gstAmount)}</span>
-                          {pricing.couponDiscount > 0 && (
-                            <span className="text-slate-400"> after applicable discount</span>
-                          )}
-                        </p>
-                        <p className="mt-1 text-[9px] font-bold text-[#397a4a]">
-                          Minimum order quantity: {minimumOrderQuantity}
-                        </p>
-                        {(priceChanged || quantityAdjusted || Number(product.stock) <= 0 || !hasValidPrice(product.price)) && (
-                          <div className="mt-2 space-y-1 text-[8px] font-extrabold">
-                            {priceChanged && <p className="text-[#397a4a]">Price updated to the latest catalog price</p>}
-                            {quantityAdjusted && <p className="text-amber-700">Quantity adjusted to current purchase limits</p>}
-                            {Number(product.stock) <= 0 && <p className="text-red-600">Out of stock — remove or save this item for later</p>}
-                            {!hasValidPrice(product.price) && <p className="text-red-600">Current price unavailable — this item cannot be purchased</p>}
-                          </div>
-                        )}
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                          <div className="flex items-center rounded-full border border-slate-200 bg-white shadow-sm">
-                            <button
-                              type="button"
-                              disabled={quantity <= minimumOrderQuantity}
-                              onClick={() => onChangeQuantity(key, -1)}
-                              className="grid size-8 place-items-center hover:text-[#ff5c35] disabled:cursor-not-allowed disabled:opacity-30"
-                            >
-                              <Minus size={12} />
-                            </button>
-                            <span className="w-8 text-center text-xs font-bold">
-                              {quantity}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={Number(product.stock) <= 0 || quantity >= Math.min(Number(product.stock), 100)}
-                              onClick={() => onChangeQuantity(key, 1)}
-                              className="grid size-8 place-items-center hover:text-[#ff5c35] disabled:cursor-not-allowed disabled:opacity-30"
-                            >
-                              <Plus size={12} />
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            <button type="button" onClick={() => onSaveForLater(key)} className="flex items-center gap-1.5 text-[9px] font-bold text-slate-400 transition hover:text-[#397a4a]"><Bookmark size={13} /> Save for later</button>
-                            <button type="button" onClick={() => onRemove(key)} className="flex items-center gap-1.5 text-[9px] font-bold text-slate-400 transition hover:text-red-500"><Trash2 size={13} /> Remove</button>
-                          </div>
-                        </div>
-                      </>
-                    )
-                  })()}
-                </div>
-              </div>
-              <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3">
-                <span className="text-[10px] text-slate-400">
-                  Item total ({formatCurrency(getApplicablePricingTier(product, quantity).unitPrice)} × {quantity}, Excl. GST)
-                </span>
-                <strong className="text-sm">
-                  {formatCurrency(getApplicablePricingTier(product, quantity).unitPrice * quantity)}
-                </strong>
-              </div>
-            </article>
-          ))}
-        </div>
+          <div className="mb-4 flex items-center justify-between">
+            <p className="text-xs font-extrabold text-slate-700">
+              {items.length} {items.length === 1 ? 'product' : 'products'}
+            </p>
+          </div>
+          <div className="space-y-3">
+            {items.map((item, index) => (
+              <CartItem
+                key={item.key}
+                item={item}
+                lineTax={pricing.lineTaxes[index]}
+                hasCouponDiscount={pricing.couponDiscount > 0}
+                onChangeQuantity={onChangeQuantity}
+                onSaveForLater={onSaveForLater}
+                onRemove={onRemove}
+              />
+            ))}
+          </div>
         </div>
         <aside className="h-fit rounded-[24px] bg-[#e5ecd6] p-5 xl:sticky xl:top-5">
-        <h3 className="text-sm font-extrabold text-[#253329]">Order summary</h3>
-        <div className="mt-5 rounded-2xl bg-white/60 p-3">
-          <p className="text-[9px] font-extrabold uppercase tracking-wider text-[#687963]">
-            Have a coupon?
-          </p>
-          <div className="mt-2 flex gap-2">
-            <input
-              value={coupon}
-              onChange={(event) => setCoupon(event.target.value)}
-              placeholder="Enter code"
-              className="h-10 min-w-0 flex-1 rounded-xl border border-white bg-white px-3 text-xs font-bold uppercase outline-none"
-            />
-            <button
-              type="button"
-              onClick={applyCoupon}
-              className="rounded-xl bg-[#253329] px-3 text-[10px] font-extrabold text-white"
-            >
-              Apply
-            </button>
+          <h3 className="text-sm font-extrabold text-[#253329]">Order summary</h3>
+          <div className="mt-5 rounded-2xl bg-white/60 p-3">
+            <p className="text-[9px] font-extrabold uppercase tracking-wider text-[#687963]">
+              Have a coupon?
+            </p>
+            <div className="mt-2 flex gap-2">
+              <input
+                value={coupon}
+                onChange={(event) => setCoupon(event.target.value)}
+                placeholder="Enter code"
+                aria-label="Coupon code"
+                className="h-10 min-w-0 flex-1 rounded-xl border border-white bg-white px-3 text-xs font-bold uppercase outline-none"
+              />
+              <button
+                type="button"
+                onClick={applyCoupon}
+                className="rounded-xl bg-[#253329] px-3 text-[10px] font-extrabold text-white"
+              >
+                Apply
+              </button>
+            </div>
+            {couponAttempted && pricing.coupon.message && (
+              <p
+                className={`mt-2 text-[9px] font-semibold ${couponApplied ? 'text-emerald-700' : pricing.coupon.status === 'expired' ? 'text-red-600' : 'text-amber-700'}`}
+              >
+                {pricing.coupon.message}
+              </p>
+            )}
           </div>
-          {couponAttempted && pricing.coupon.message && (
-            <p
-              className={`mt-2 text-[9px] font-semibold ${pricing.coupon.status === 'applied' ? 'text-emerald-700' : pricing.coupon.status === 'expired' ? 'text-red-600' : 'text-amber-700'}`}
-            >
-              {pricing.coupon.message}
+          <div className="mt-5 space-y-3 text-xs text-[#5d705e]">
+            <CartSummaryRow label="Subtotal (Excl. GST)" value={formatCurrency(pricing.sellingSubtotal)} />
+            {couponApplied && pricing.couponDiscount > 0 && (
+              <CartSummaryRow
+                label="Coupon Discount"
+                value={`−${formatCurrency(pricing.couponDiscount)}`}
+                accent
+              />
+            )}
+            <CartSummaryRow label="Product GST" value={formatCurrency(pricing.productTax)} />
+          </div>
+          <div className="my-5 h-px bg-[#253329]/10" />
+          <div className="flex items-end justify-between">
+            <span className="text-sm font-bold text-[#253329]">Final Cart Total (Incl. GST)</span>
+            <strong className="text-xl text-[#253329]">
+              {formatCurrency(pricing.total)}
+            </strong>
+          </div>
+          <button
+            type="button"
+            disabled={hasUnavailableItems || minimumOrderNotMet}
+            onClick={() => onCheckout({ couponCode: couponApplied ? appliedCoupon : '' })}
+            className="mt-5 w-full rounded-full bg-[#253329] px-5 py-3.5 text-xs font-extrabold text-white shadow-md transition hover:-translate-y-0.5 hover:bg-[#ff5c35] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:hover:translate-y-0"
+          >
+            Proceed to Checkout
+          </button>
+          {minimumOrderNotMet && (
+            <p className="mt-3 text-center text-[9px] font-semibold text-amber-700">
+              {MINIMUM_ORDER_MESSAGE}
             </p>
           )}
-        </div>
-        <div className="mt-5 space-y-3 text-xs text-[#5d705e]">
-          <CartSummaryRow label="Subtotal (Excl. GST)" value={formatCurrency(pricing.sellingSubtotal)} />
-          {pricing.coupon.status === 'applied' && pricing.couponDiscount > 0 && (
-            <CartSummaryRow
-              label="Coupon Discount"
-              value={`−${formatCurrency(pricing.couponDiscount)}`}
-              accent
-            />
-          )}
-          <CartSummaryRow label="Product GST" value={formatCurrency(pricing.productTax)} />
-        </div>
-        <div className="my-5 h-px bg-[#253329]/10" />
-        <div className="flex items-end justify-between">
-          <span className="text-sm font-bold text-[#253329]">Final Cart Total (Incl. GST)</span>
-          <strong className="text-xl text-[#253329]">
-            {formatCurrency(pricing.total)}
-          </strong>
-        </div>
-        <button
-          type="button"
-          disabled={hasUnavailableItems || minimumOrderNotMet}
-          onClick={() => onCheckout({ couponCode: pricing.coupon.status === 'applied' ? appliedCoupon : '' })}
-          className="mt-5 w-full rounded-full bg-[#253329] px-5 py-3.5 text-xs font-extrabold text-white shadow-md transition hover:-translate-y-0.5 hover:bg-[#ff5c35] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:hover:translate-y-0"
-        >
-          Proceed to Checkout
-        </button>
-        {minimumOrderNotMet && (
-          <p className="mt-3 text-center text-[9px] font-semibold text-amber-700">
-            {MINIMUM_ORDER_MESSAGE}
+          <p className="mt-3 flex items-center justify-center gap-1.5 text-[9px] font-semibold text-[#687963]">
+            <ShieldCheck size={12} />
+            Secure encrypted checkout
           </p>
-        )}
-        <p className="mt-3 flex items-center justify-center gap-1.5 text-[9px] font-semibold text-[#687963]">
-          <ShieldCheck size={12} />
-          Secure encrypted checkout
-        </p>
         </aside>
       </div>
       <SavedForLaterSection items={savedItems} onMoveToCart={onMoveToCart} onRemove={onRemoveSaved} />
@@ -1637,16 +1849,18 @@ function CartSection({
   )
 }
 
-function CartValidationNotice({ text, onDismiss }) {
+const CartValidationNotice = memo(function CartValidationNotice({ text, onDismiss }) {
   return (
-    <div className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-[10px] font-bold text-amber-800">
+    <div role="alert" className="mb-4 flex items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-[10px] font-bold text-amber-800">
       <span>{text}</span>
-      <button type="button" onClick={onDismiss} className="shrink-0 font-extrabold text-amber-900 underline underline-offset-2">Dismiss</button>
+      <button type="button" onClick={onDismiss} className="shrink-0 font-extrabold text-amber-900 underline underline-offset-2">
+        Dismiss
+      </button>
     </div>
   )
-}
+})
 
-function SavedForLaterSection({ items, onMoveToCart, onRemove }) {
+const SavedForLaterSection = memo(function SavedForLaterSection({ items, onMoveToCart, onRemove }) {
   if (!items.length) return null
   return (
     <section className="mt-7 border-t border-slate-100 pt-6">
@@ -1656,15 +1870,34 @@ function SavedForLaterSection({ items, onMoveToCart, onRemove }) {
           const available = Number(product.stock) > 0
           return (
             <article key={key} className="flex items-center gap-3 rounded-[20px] border border-slate-100 bg-[#fafbf8] p-3">
-              <img src={product.image} alt={product.name} className="size-16 shrink-0 rounded-2xl object-cover" />
+              <img
+                src={product.image}
+                alt={product.name}
+                loading="lazy"
+                decoding="async"
+                className="size-16 shrink-0 rounded-2xl object-cover"
+              />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-[11px] font-extrabold text-slate-800">{product.name}</p>
-                {product.selectedVariantName && <p className="mt-1 truncate text-[8px] font-bold text-[#397a4a]">{product.selectedVariantName}</p>}
+                {product.selectedVariantName && (
+                  <p className="mt-1 truncate text-[8px] font-bold text-[#397a4a]">{product.selectedVariantName}</p>
+                )}
                 <p className="mt-1 text-[10px] font-bold text-[#ff5c35]">{formatCurrency(getProductBasePrice(product))} (Excl. GST)</p>
-                <p className={`mt-1 text-[8px] font-extrabold ${available ? 'text-emerald-700' : 'text-red-600'}`}>{available ? 'In stock' : 'Out of stock'}</p>
+                <p className={`mt-1 text-[8px] font-extrabold ${available ? 'text-emerald-700' : 'text-red-600'}`}>
+                  {available ? 'In stock' : 'Out of stock'}
+                </p>
                 <div className="mt-2 flex items-center gap-3">
-                  <button type="button" disabled={!available} onClick={() => onMoveToCart(key)} className="text-[8px] font-extrabold text-[#397a4a] disabled:cursor-not-allowed disabled:text-slate-300">Move to cart</button>
-                  <button type="button" onClick={() => onRemove(key)} className="text-[8px] font-extrabold text-red-500">Remove</button>
+                  <button
+                    type="button"
+                    disabled={!available}
+                    onClick={() => onMoveToCart(key)}
+                    className="text-[8px] font-extrabold text-[#397a4a] disabled:cursor-not-allowed disabled:text-slate-300"
+                  >
+                    Move to cart
+                  </button>
+                  <button type="button" onClick={() => onRemove(key)} className="text-[8px] font-extrabold text-red-500">
+                    Remove
+                  </button>
                 </div>
               </div>
             </article>
@@ -1673,43 +1906,38 @@ function SavedForLaterSection({ items, onMoveToCart, onRemove }) {
       </div>
     </section>
   )
-}
+})
 
-function CartSummaryRow({ label, value, accent }) {
+const CartSummaryRow = memo(function CartSummaryRow({ label, value, accent }) {
   return (
     <div className="flex items-center justify-between">
       <span>{label}</span>
-      <strong className={accent ? 'text-emerald-700' : 'text-[#253329]'}>
-        {value}
-      </strong>
+      <strong className={accent ? 'text-emerald-700' : 'text-[#253329]'}>{value}</strong>
     </div>
   )
-}
+})
+
+/* -------------------------------------------------------------------------- */
+/* Addresses                                                                  */
+/* -------------------------------------------------------------------------- */
 
 function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
-  const emptyAddress = {
-    id: '',
-    type: 'Shipping',
-    label: 'Home',
-    fullName: user.name,
-    phone: user.mobile || '',
-    houseFlat: '',
-    street: '',
-    area: '',
-    line1: '',
-    landmark: '',
-    city: '',
-    state: '',
-    pincode: '',
-    isDefault: false,
-  }
   const [formOpen, setFormOpen] = useState(false)
-  const [form, setForm] = useState(emptyAddress)
+  const [form, setForm] = useState(() => createEmptyAddress(user))
   const [permission, setPermission] = useState(false)
   const [formError, setFormError] = useState('')
 
-  const openForm = (address = emptyAddress) => {
-    setForm(normalizeAddress(address))
+  const setField = (key) => (event) =>
+    setForm((current) => ({ ...current, [key]: event.target.value }))
+
+  const setDigitsField = (key, maxLength) => (event) =>
+    setForm((current) => ({
+      ...current,
+      [key]: event.target.value.replace(/\D/g, '').slice(0, maxLength),
+    }))
+
+  const openForm = (address) => {
+    setForm(normalizeAddress(address || createEmptyAddress(user)))
     setPermission(false)
     setFormError('')
     setFormOpen(true)
@@ -1717,7 +1945,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
 
   const closeForm = () => {
     setFormOpen(false)
-    setForm(emptyAddress)
+    setForm(createEmptyAddress(user))
     setPermission(false)
     setFormError('')
   }
@@ -1768,14 +1996,13 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
                 {form.id ? 'Update address' : 'New address'}
               </p>
               <h3 className="mt-1 text-lg font-extrabold">
-                {form.id
-                  ? 'Update Delivery Address'
-                  : 'Add Delivery Address'}
+                {form.id ? 'Update Delivery Address' : 'Add Delivery Address'}
               </h3>
             </div>
             <button
               type="button"
               onClick={closeForm}
+              aria-label="Close form"
               className="grid size-9 place-items-center rounded-full bg-white text-slate-400 hover:text-slate-800"
             >
               <X size={16} />
@@ -1786,9 +2013,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
               <input
                 required
                 value={form.fullName}
-                onChange={(event) =>
-                  setForm({ ...form, fullName: event.target.value })
-                }
+                onChange={setField('fullName')}
                 className={fieldClass}
               />
             </Field>
@@ -1800,12 +2025,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
                 pattern="[6-9][0-9]{9}"
                 maxLength={10}
                 value={form.phone}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    phone: event.target.value.replace(/\D/g, '').slice(0, 10),
-                  })
-                }
+                onChange={setDigitsField('phone', 10)}
                 className={fieldClass}
               />
             </Field>
@@ -1815,13 +2035,15 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
                   required
                   autoComplete="street-address"
                   value={form.line1}
-                  onChange={(event) => setForm({
-                    ...form,
-                    houseFlat: event.target.value,
-                    street: '',
-                    area: '',
-                    line1: event.target.value,
-                  })}
+                  onChange={(event) =>
+                    setForm((current) => ({
+                      ...current,
+                      houseFlat: event.target.value,
+                      street: '',
+                      area: '',
+                      line1: event.target.value,
+                    }))
+                  }
                   className={fieldClass}
                 />
               </Field>
@@ -1831,9 +2053,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
                 required
                 autoComplete="address-level2"
                 value={form.city}
-                onChange={(event) =>
-                  setForm({ ...form, city: event.target.value })
-                }
+                onChange={setField('city')}
                 className={fieldClass}
               />
             </Field>
@@ -1842,9 +2062,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
                 required
                 autoComplete="address-level1"
                 value={form.state}
-                onChange={(event) =>
-                  setForm({ ...form, state: event.target.value })
-                }
+                onChange={setField('state')}
                 className={fieldClass}
               />
             </Field>
@@ -1856,12 +2074,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
                 maxLength={6}
                 autoComplete="postal-code"
                 value={form.pincode}
-                onChange={(event) =>
-                  setForm({
-                    ...form,
-                    pincode: event.target.value.replace(/\D/g, '').slice(0, 6),
-                  })
-                }
+                onChange={setDigitsField('pincode', 6)}
                 className={fieldClass}
               />
             </Field>
@@ -1869,7 +2082,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
               <Field label="Landmark (Optional)">
                 <input
                   value={form.landmark}
-                  onChange={(event) => setForm({ ...form, landmark: event.target.value })}
+                  onChange={setField('landmark')}
                   className={fieldClass}
                 />
               </Field>
@@ -1877,15 +2090,11 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
             <fieldset className="sm:col-span-2">
               <legend className="mb-2 text-[10px] font-extrabold text-slate-500">Address Type</legend>
               <div className="flex flex-wrap gap-2">
-                {[
-                  ['Home', 'Home'],
-                  ['Office', 'Work'],
-                  ['Other', 'Other'],
-                ].map(([value, label]) => (
+                {addressTypeOptions.map(([value, label]) => (
                   <button
                     key={value}
                     type="button"
-                    onClick={() => setForm({ ...form, type: 'Shipping', label: value })}
+                    onClick={() => setForm((current) => ({ ...current, type: 'Shipping', label: value }))}
                     className={`rounded-full border px-5 py-2.5 text-xs font-extrabold transition ${form.label === value ? 'border-[#397a4a] bg-[#397a4a] text-white' : 'border-slate-200 bg-white text-slate-600 hover:border-[#75916f]'}`}
                   >
                     {label}
@@ -1895,7 +2104,7 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
             </fieldset>
             <div className="sm:col-span-2">
               {formError && (
-                <p className="mb-3 text-[10px] font-bold text-red-600">
+                <p role="alert" className="mb-3 text-[10px] font-bold text-red-600">
                   {formError}
                 </p>
               )}
@@ -1936,72 +2145,13 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
         (addresses.length ? (
           <div className="grid gap-4 lg:grid-cols-2">
             {addresses.map((address) => (
-              <article
+              <AddressCard
                 key={address.id}
-                className={`overflow-hidden rounded-[26px] border bg-[#fafbf8] transition hover:shadow-lg ${address.isDefault ? 'border-[#75916f]' : 'border-slate-100'}`}
-              >
-                <div
-                  className={`h-1.5 ${address.type === 'Billing' ? 'bg-[#ffb000]' : 'bg-[#75916f]'}`}
-                />
-                <div className="p-5">
-                  <div className="flex items-start gap-3">
-                    <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[#e5ecd6] text-[#536a50]">
-                      <MapPin size={19} />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-extrabold">
-                          {address.label === 'Office' ? 'Work' : address.label}
-                        </h3>
-                        {address.isDefault && (
-                          <span className="rounded-full bg-[#e4f1e7] px-2 py-1 text-[8px] font-extrabold uppercase text-[#366643]">
-                            Default
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-3 text-xs font-bold text-slate-700">
-                        {address.fullName}
-                      </p>
-                      <p className="mt-1 text-[11px] leading-5 text-slate-500">
-                        {address.line1}
-                        <br />
-                        {address.landmark && <><span>Landmark: {address.landmark}</span><br /></>}
-                        {address.city}, {address.state} {address.pincode}
-                        <br />
-                        {address.phone}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
-                    <button
-                      type="button"
-                      onClick={() => openForm(address)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-slate-600 shadow-sm hover:text-[#ff5c35]"
-                    >
-                      <Pencil size={12} />
-                      Edit
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDelete(address.id)}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-red-500 shadow-sm"
-                    >
-                      <Trash2 size={12} />
-                      Delete
-                    </button>
-                    {!address.isDefault && (
-                      <button
-                        type="button"
-                        onClick={() => onSetDefault(address.id)}
-                        className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[#253329] px-3 py-2 text-[9px] font-extrabold text-white"
-                      >
-                        <Check size={12} />
-                        Set as default
-                      </button>
-                    )}
-                  </div>
-                </div>
-              </article>
+                address={address}
+                onEdit={openForm}
+                onDelete={onDelete}
+                onSetDefault={onSetDefault}
+              />
             ))}
           </div>
         ) : (
@@ -2015,23 +2165,92 @@ function AddressSection({ addresses, user, onSave, onDelete, onSetDefault }) {
   )
 }
 
+const AddressCard = memo(function AddressCard({ address, onEdit, onDelete, onSetDefault }) {
+  return (
+    <article
+      className={`overflow-hidden rounded-[26px] border bg-[#fafbf8] transition hover:shadow-lg ${address.isDefault ? 'border-[#75916f]' : 'border-slate-100'}`}
+    >
+      <div className={`h-1.5 ${address.type === 'Billing' ? 'bg-[#ffb000]' : 'bg-[#75916f]'}`} />
+      <div className="p-5">
+        <div className="flex items-start gap-3">
+          <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[#e5ecd6] text-[#536a50]">
+            <MapPin size={19} />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-extrabold">
+                {address.label === 'Office' ? 'Work' : address.label}
+              </h3>
+              {address.isDefault && (
+                <span className="rounded-full bg-[#e4f1e7] px-2 py-1 text-[8px] font-extrabold uppercase text-[#366643]">
+                  Default
+                </span>
+              )}
+            </div>
+            <p className="mt-3 text-xs font-bold text-slate-700">{address.fullName}</p>
+            <p className="mt-1 text-[11px] leading-5 text-slate-500">
+              {address.line1}
+              <br />
+              {address.landmark && (
+                <>
+                  <span>Landmark: {address.landmark}</span>
+                  <br />
+                </>
+              )}
+              {address.city}, {address.state} {address.pincode}
+              <br />
+              {address.phone}
+            </p>
+          </div>
+        </div>
+        <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
+          <button
+            type="button"
+            onClick={() => onEdit(address)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-slate-600 shadow-sm hover:text-[#ff5c35]"
+          >
+            <Pencil size={12} />
+            Edit
+          </button>
+          <button
+            type="button"
+            onClick={() => onDelete(address.id)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-red-500 shadow-sm"
+          >
+            <Trash2 size={12} />
+            Delete
+          </button>
+          {!address.isDefault && (
+            <button
+              type="button"
+              onClick={() => onSetDefault(address.id)}
+              className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-[#253329] px-3 py-2 text-[9px] font-extrabold text-white"
+            >
+              <Check size={12} />
+              Set as default
+            </button>
+          )}
+        </div>
+      </div>
+    </article>
+  )
+})
+
+/* -------------------------------------------------------------------------- */
+/* Payments                                                                   */
+/* -------------------------------------------------------------------------- */
+
 function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
-  const emptyPayment = {
-    id: '',
-    type: 'UPI',
-    holder: user.name,
-    upiId: '',
-    last4: '',
-    expiry: '',
-    isDefault: false,
-  }
   const [formOpen, setFormOpen] = useState(false)
-  const [form, setForm] = useState(emptyPayment)
+  const [form, setForm] = useState(() => createEmptyPayment(user))
   const [cardNumber, setCardNumber] = useState('')
   const [permission, setPermission] = useState(false)
 
-  const openForm = (payment = emptyPayment) => {
-    setForm({ ...payment })
+  const setField = (key) => (event) =>
+    setForm((current) => ({ ...current, [key]: event.target.value }))
+
+  const openForm = (payment) => {
+    setForm({ ...(payment || createEmptyPayment(user)) })
     setCardNumber('')
     setPermission(false)
     setFormOpen(true)
@@ -2039,7 +2258,7 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
 
   const closeForm = () => {
     setFormOpen(false)
-    setForm(emptyPayment)
+    setForm(createEmptyPayment(user))
     setCardNumber('')
     setPermission(false)
   }
@@ -2047,15 +2266,14 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
   const submit = (event) => {
     event.preventDefault()
     if (!permission) return
+    // Only masked card data (last 4 digits) is ever passed upstream.
     const next =
       form.type === 'UPI'
         ? { ...form, holder: user.name, last4: '', expiry: '' }
         : {
             ...form,
             upiId: '',
-            last4: cardNumber
-              ? cardNumber.replace(/\s/g, '').slice(-4)
-              : form.last4,
+            last4: cardNumber ? cardNumber.replace(/\s/g, '').slice(-4) : form.last4,
           }
     onSave(next)
     closeForm()
@@ -2101,17 +2319,18 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
             <button
               type="button"
               onClick={closeForm}
+              aria-label="Close form"
               className="grid size-9 place-items-center rounded-full bg-white text-slate-400"
             >
               <X size={16} />
             </button>
           </div>
           <div className="mt-6 grid grid-cols-3 gap-2">
-            {['UPI', 'Debit Card', 'Credit Card'].map((type) => (
+            {paymentTypes.map((type) => (
               <button
                 key={type}
                 type="button"
-                onClick={() => setForm({ ...form, type })}
+                onClick={() => setForm((current) => ({ ...current, type }))}
                 className={`rounded-2xl px-2 py-3 text-[10px] font-extrabold transition ${form.type === type ? 'bg-[#253329] text-white' : 'bg-white text-slate-500'}`}
               >
                 {type}
@@ -2125,9 +2344,7 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
                   <input
                     required
                     value={form.upiId}
-                    onChange={(event) =>
-                      setForm({ ...form, upiId: event.target.value })
-                    }
+                    onChange={setField('upiId')}
                     placeholder="name@bank"
                     className={fieldClass}
                   />
@@ -2140,30 +2357,19 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
                     <input
                       required
                       value={form.holder}
-                      onChange={(event) =>
-                        setForm({ ...form, holder: event.target.value })
-                      }
+                      onChange={setField('holder')}
                       className={fieldClass}
                     />
                   </Field>
                 </div>
-                <Field
-                  label={
-                    form.last4
-                      ? `Card number (saved •••• ${form.last4})`
-                      : 'Card number'
-                  }
-                >
+                <Field label={form.last4 ? `Card number (saved •••• ${form.last4})` : 'Card number'}>
                   <input
                     required={!form.last4}
                     value={cardNumber}
                     onChange={(event) => setCardNumber(event.target.value)}
                     inputMode="numeric"
-                    placeholder={
-                      form.last4
-                        ? 'Enter only to replace card'
-                        : '1234 5678 9012 3456'
-                    }
+                    autoComplete="off"
+                    placeholder={form.last4 ? 'Enter only to replace card' : '1234 5678 9012 3456'}
                     className={fieldClass}
                   />
                 </Field>
@@ -2171,9 +2377,7 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
                   <input
                     required
                     value={form.expiry}
-                    onChange={(event) =>
-                      setForm({ ...form, expiry: event.target.value })
-                    }
+                    onChange={setField('expiry')}
                     placeholder="MM/YY"
                     className={fieldClass}
                   />
@@ -2216,68 +2420,13 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
         (payments.length ? (
           <div className="grid gap-4 lg:grid-cols-2">
             {payments.map((payment) => (
-              <article
+              <PaymentCard
                 key={payment.id}
-                className={`relative isolate overflow-hidden rounded-[26px] p-5 text-white shadow-lg ${payment.type === 'UPI' ? 'bg-gradient-to-br from-[#536a50] to-[#75916f]' : 'bg-gradient-to-br from-[#253329] to-[#536a50]'}`}
-              >
-                <div className="absolute -right-12 -top-12 -z-10 size-40 rounded-full border-[28px] border-white/5" />
-                <div className="flex items-start justify-between">
-                  <span className="grid size-10 place-items-center rounded-2xl bg-white/10">
-                    {payment.type === 'UPI' ? (
-                      <span className="text-xs font-extrabold">UPI</span>
-                    ) : (
-                      <CreditCard size={19} />
-                    )}
-                  </span>
-                  <div className="flex items-center gap-2">
-                    {payment.isDefault && (
-                      <span className="rounded-full bg-white/15 px-2.5 py-1 text-[8px] font-extrabold uppercase">
-                        Default
-                      </span>
-                    )}
-                    <span className="text-[9px] font-bold uppercase text-white/60">
-                      {payment.type}
-                    </span>
-                  </div>
-                </div>
-                <p className="mt-8 font-mono text-base font-bold tracking-wider">
-                  {payment.type === 'UPI'
-                    ? payment.upiId
-                    : `•••• •••• •••• ${payment.last4}`}
-                </p>
-                <p className="mt-2 text-[9px] uppercase tracking-wider text-white/50">
-                  {payment.type === 'UPI'
-                    ? 'Verified UPI address'
-                    : `${payment.holder} · Expires ${payment.expiry}`}
-                </p>
-                <div className="mt-5 flex flex-wrap gap-2 border-t border-white/10 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => openForm(payment)}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-2 text-[9px] font-extrabold hover:bg-white/20"
-                  >
-                    <Pencil size={12} />
-                    Edit
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDelete(payment.id)}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-2 text-[9px] font-extrabold text-red-200"
-                  >
-                    <Trash2 size={12} />
-                    Delete
-                  </button>
-                  {!payment.isDefault && (
-                    <button
-                      type="button"
-                      onClick={() => onSetDefault(payment.id)}
-                      className="ml-auto rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-[#253329]"
-                    >
-                      Set as default
-                    </button>
-                  )}
-                </div>
-              </article>
+                payment={payment}
+                onEdit={openForm}
+                onDelete={onDelete}
+                onSetDefault={onSetDefault}
+              />
             ))}
           </div>
         ) : (
@@ -2291,12 +2440,82 @@ function PaymentSection({ user, payments, onSave, onDelete, onSetDefault }) {
   )
 }
 
-function CouponsSection({ coupons = [] }) {
-  const availableCoupons = coupons.filter(
-    (coupon) =>
-      coupon.enabled !== false &&
-      new Date(`${coupon.endDate}T23:59:59`) >= new Date(),
+const PaymentCard = memo(function PaymentCard({ payment, onEdit, onDelete, onSetDefault }) {
+  const isUpi = payment.type === 'UPI'
+  return (
+    <article
+      className={`relative isolate overflow-hidden rounded-[26px] p-5 text-white shadow-lg ${isUpi ? 'bg-gradient-to-br from-[#536a50] to-[#75916f]' : 'bg-gradient-to-br from-[#253329] to-[#536a50]'}`}
+    >
+      <div className="absolute -right-12 -top-12 -z-10 size-40 rounded-full border-[28px] border-white/5" />
+      <div className="flex items-start justify-between">
+        <span className="grid size-10 place-items-center rounded-2xl bg-white/10">
+          {isUpi ? <span className="text-xs font-extrabold">UPI</span> : <CreditCard size={19} />}
+        </span>
+        <div className="flex items-center gap-2">
+          {payment.isDefault && (
+            <span className="rounded-full bg-white/15 px-2.5 py-1 text-[8px] font-extrabold uppercase">
+              Default
+            </span>
+          )}
+          <span className="text-[9px] font-bold uppercase text-white/60">{payment.type}</span>
+        </div>
+      </div>
+      <p className="mt-8 font-mono text-base font-bold tracking-wider">
+        {isUpi ? payment.upiId : `•••• •••• •••• ${payment.last4}`}
+      </p>
+      <p className="mt-2 text-[9px] uppercase tracking-wider text-white/50">
+        {isUpi ? 'Verified UPI address' : `${payment.holder} · Expires ${payment.expiry}`}
+      </p>
+      <div className="mt-5 flex flex-wrap gap-2 border-t border-white/10 pt-4">
+        <button
+          type="button"
+          onClick={() => onEdit(payment)}
+          className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-2 text-[9px] font-extrabold hover:bg-white/20"
+        >
+          <Pencil size={12} />
+          Edit
+        </button>
+        <button
+          type="button"
+          onClick={() => onDelete(payment.id)}
+          className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-2 text-[9px] font-extrabold text-red-200"
+        >
+          <Trash2 size={12} />
+          Delete
+        </button>
+        {!payment.isDefault && (
+          <button
+            type="button"
+            onClick={() => onSetDefault(payment.id)}
+            className="ml-auto rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-[#253329]"
+          >
+            Set as default
+          </button>
+        )}
+      </div>
+    </article>
   )
+})
+
+/* -------------------------------------------------------------------------- */
+/* Coupons                                                                    */
+/* -------------------------------------------------------------------------- */
+
+function couponHeadline(coupon) {
+  if (coupon.discountType === 'Percentage') return `${coupon.amount}% off`
+  if (coupon.discountType === 'Free Shipping') return 'Free shipping'
+  return `${formatCurrency(coupon.amount)} off`
+}
+
+function CouponsSection({ coupons = [] }) {
+  const availableCoupons = useMemo(() => {
+    const now = new Date()
+    return coupons.filter(
+      (coupon) =>
+        coupon.enabled !== false && new Date(`${coupon.endDate}T23:59:59`) >= now,
+    )
+  }, [coupons])
+
   if (!availableCoupons.length) {
     return (
       <EmptyState
@@ -2306,6 +2525,7 @@ function CouponsSection({ coupons = [] }) {
       />
     )
   }
+
   return (
     <div className="mx-auto grid max-w-5xl gap-4 md:grid-cols-2 xl:grid-cols-3">
       {availableCoupons.map((coupon, index) => (
@@ -2313,18 +2533,17 @@ function CouponsSection({ coupons = [] }) {
           key={coupon.code}
           className="group overflow-hidden rounded-[26px] border border-dashed border-slate-300 bg-[#fafbf8] transition hover:-translate-y-1 hover:shadow-xl"
         >
-          <div className={`${index % 3 === 0 ? 'bg-[#fff1c9] text-[#765400]' : index % 3 === 1 ? 'bg-[#e4f1e7] text-[#366643]' : 'bg-[#ffe9e2] text-[#b33b20]'} relative overflow-hidden p-5`}>
+          <div className={`${couponTones[index % 3]} relative overflow-hidden p-5`}>
             <div className="absolute -right-5 -top-5 size-24 rounded-full bg-white/20" />
             <TicketPercent size={22} />
-            <h3 className="mt-5 text-base font-extrabold">{coupon.discountType === 'Percentage' ? `${coupon.amount}% off` : coupon.discountType === 'Free Shipping' ? 'Free shipping' : `${formatCurrency(coupon.amount)} off`}</h3>
+            <h3 className="mt-5 text-base font-extrabold">{couponHeadline(coupon)}</h3>
             <p className="mt-1 text-[10px] font-semibold opacity-70">
-              Min {formatCurrency(coupon.minimumOrder)}{coupon.maximumDiscount ? ` · Max ${formatCurrency(coupon.maximumDiscount)}` : ''} · Valid until {coupon.endDate}
+              Min {formatCurrency(coupon.minimumOrder)}
+              {coupon.maximumDiscount ? ` · Max ${formatCurrency(coupon.maximumDiscount)}` : ''} · Valid until {coupon.endDate}
             </p>
           </div>
           <div className="flex items-center justify-between p-4">
-            <code className="text-xs font-extrabold tracking-wider">
-              {coupon.code}
-            </code>
+            <code className="text-xs font-extrabold tracking-wider">{coupon.code}</code>
             <span className="flex items-center gap-1 rounded-full bg-[#e5ecd6] px-3 py-2 text-[9px] font-extrabold text-[#536a50]">
               <Check size={12} />
               Available
@@ -2336,25 +2555,15 @@ function CouponsSection({ coupons = [] }) {
   )
 }
 
-function EmptyState({ icon: Icon, title, text }) {
-  return (
-    <div className="mx-auto max-w-xl rounded-3xl border border-dashed border-slate-300 bg-[#fafbf8] px-6 py-14 text-center">
-      <span className="mx-auto grid size-14 place-items-center rounded-full bg-[#e5ecd6] text-[#61725c]">
-        <Icon size={23} />
-      </span>
-      <h3 className="mt-4 text-sm font-extrabold">{title}</h3>
-      <p className="mt-1 text-xs leading-5 text-slate-400">{text}</p>
-    </div>
-  )
-}
+/* -------------------------------------------------------------------------- */
+/* Logout confirmation                                                        */
+/* -------------------------------------------------------------------------- */
 
 export function LogoutConfirmation({ onCancel, onConfirm }) {
   return (
     <div
       className="fixed inset-0 z-[70] grid place-items-center bg-slate-950/55 p-4 backdrop-blur-sm"
-      onMouseDown={(event) =>
-        event.target === event.currentTarget && onCancel()
-      }
+      onMouseDown={(event) => event.target === event.currentTarget && onCancel()}
     >
       <div
         role="alertdialog"
@@ -2365,10 +2574,7 @@ export function LogoutConfirmation({ onCancel, onConfirm }) {
         <span className="mx-auto grid size-14 place-items-center rounded-full bg-red-50 text-red-500">
           <LogOut size={23} />
         </span>
-        <h2
-          id="logout-title"
-          className="mt-4 text-lg font-extrabold text-slate-950"
-        >
+        <h2 id="logout-title" className="mt-4 text-lg font-extrabold text-slate-950">
           Log out of your account?
         </h2>
         <p className="mt-2 text-xs leading-5 text-slate-500">

@@ -100,47 +100,6 @@ const LogoutConfirmation = lazy(() =>
   })),
 )
 
-let cashfreeScriptPromise
-const loadCashfreeScript = () => {
-  if (typeof window === 'undefined') {
-    return Promise.reject(new Error('Cashfree requires a browser.'))
-  }
-  if (typeof window.Cashfree === 'function') return Promise.resolve(window.Cashfree)
-  if (cashfreeScriptPromise) return cashfreeScriptPromise
-
-  cashfreeScriptPromise = new Promise((resolve, reject) => {
-    const existingScript = document.querySelector('script[data-cashfree-sdk]')
-    const script = existingScript || document.createElement('script')
-    const timeout = window.setTimeout(() => {
-      reject(new Error('Cashfree checkout is taking too long to load. Check your connection and retry.'))
-    }, 15000)
-    const finish = (callback, value) => {
-      window.clearTimeout(timeout)
-      callback(value)
-    }
-    const handleLoad = () => {
-      if (typeof window.Cashfree === 'function') finish(resolve, window.Cashfree)
-      else finish(reject, new Error('Cashfree checkout could not be loaded.'))
-    }
-    script.addEventListener('load', handleLoad, { once: true })
-    script.addEventListener(
-      'error',
-      () => finish(reject, new Error('Cashfree checkout could not be loaded.')),
-      { once: true },
-    )
-    if (!existingScript) {
-      script.src = 'https://sdk.cashfree.com/js/v3/cashfree.js'
-      script.async = true
-      script.dataset.cashfreeSdk = 'true'
-      document.head.appendChild(script)
-    }
-  }).catch((error) => {
-    cashfreeScriptPromise = null
-    throw error
-  })
-  return cashfreeScriptPromise
-}
-
 const LEGACY_PRODUCT_HASH_PREFIX = '#product-'
 const LEGACY_PRODUCTS_HASH_PREFIX = '#products'
 const LEGACY_PRODUCT_REVIEWS_SUFFIX = '-reviews'
@@ -148,6 +107,32 @@ const ORDER_SUCCESS_SESSION_KEY = 'pride_last_successful_order'
 const INTENDED_ROUTE_SESSION_KEY = 'pride_intended_protected_route'
 const PENDING_CASHFREE_ORDER_STORAGE_KEY = 'pride_pending_cashfree_order'
 const HOME_SCROLL_SESSION_KEY = 'pride_home_scroll_position'
+const CASHFREE_SDK_URL = 'https://sdk.cashfree.com/js/v3/cashfree.js'
+const SITE_URL = 'https://pridecircuit.in'
+
+const TOAST_DURATION_MS = 2600
+const ERROR_TOAST_DURATION_MS = 4200
+const ACCOUNT_SAVE_DEBOUNCE_MS = 350
+const LOGOUT_SAVE_TIMEOUT_MS = 800
+const CASHFREE_SCRIPT_TIMEOUT_MS = 15000
+
+const PAID_PAYMENT_STATUSES = ['paid', 'successful', 'captured']
+const DISABLED_ACCOUNT_STATUSES = ['disabled', 'suspended']
+const CANCELLABLE_ORDER_STATUSES = ['Pending', 'Confirmed', 'Processing']
+
+const ACCOUNT_DISABLED_MESSAGE = 'This account has been disabled. Please contact support.'
+const ACCOUNT_LOAD_TOAST_MESSAGE = 'Unable to load your account data. Check your connection and try again.'
+const ACCOUNT_LOAD_ERROR_MESSAGE =
+  'Unable to load your saved cart and account data. Check your connection and try again.'
+const PAYMENT_UNVERIFIED_MESSAGE = 'We could not verify the payment status. Please try again shortly.'
+const PAYMENT_PENDING_MESSAGE =
+  'We could not confirm the payment yet. Please check its status before trying again.'
+const PAYMENT_CHECKING_MESSAGE =
+  'We are still checking the payment status. Please wait before trying again.'
+const PAYMENT_RETRY_MESSAGE = "You can try again whenever you're ready."
+
+const PRIMARY_BUTTON_CLASS = 'rounded-full bg-[#253329] px-5 py-3 text-xs font-extrabold text-white'
+
 const CONTENT_PAGE_PATHS = {
   about: '/about-us',
   privacy: '/privacy-policy',
@@ -181,6 +166,141 @@ const CONTENT_PAGE_SEO = {
   shipping: ['Shipping & Delivery Policy | Pride Circuit', 'Review delivery methods, timelines, charges, and support information for Pride Circuit orders.'],
 }
 
+const EMPTY_CATALOG_SELECTION = {
+  category: 'All',
+  categoryId: '',
+  categoryRoutePath: '',
+  subcategory: '',
+  subcategoryId: '',
+  subcategoryRoutePath: '',
+}
+
+let cashfreeScriptPromise
+const loadCashfreeScript = () => {
+  if (typeof window === 'undefined') {
+    return Promise.reject(new Error('Cashfree requires a browser.'))
+  }
+  if (typeof window.Cashfree === 'function') return Promise.resolve(window.Cashfree)
+  if (cashfreeScriptPromise) return cashfreeScriptPromise
+
+  cashfreeScriptPromise = new Promise((resolve, reject) => {
+    const existingScript = document.querySelector('script[data-cashfree-sdk]')
+    const script = existingScript || document.createElement('script')
+    const timeout = window.setTimeout(() => {
+      reject(new Error('Cashfree checkout is taking too long to load. Check your connection and retry.'))
+    }, CASHFREE_SCRIPT_TIMEOUT_MS)
+    const finish = (callback, value) => {
+      window.clearTimeout(timeout)
+      callback(value)
+    }
+    script.addEventListener(
+      'load',
+      () => {
+        if (typeof window.Cashfree === 'function') finish(resolve, window.Cashfree)
+        else finish(reject, new Error('Cashfree checkout could not be loaded.'))
+      },
+      { once: true },
+    )
+    script.addEventListener(
+      'error',
+      () => finish(reject, new Error('Cashfree checkout could not be loaded.')),
+      { once: true },
+    )
+    if (!existingScript) {
+      script.src = CASHFREE_SDK_URL
+      script.async = true
+      script.dataset.cashfreeSdk = 'true'
+      document.head.appendChild(script)
+    }
+  }).catch((error) => {
+    cashfreeScriptPromise = null
+    throw error
+  })
+  return cashfreeScriptPromise
+}
+
+const isPaidOrder = (order) =>
+  PAID_PAYMENT_STATUSES.includes(String(order?.paymentStatus || '').toLowerCase())
+const isPendingStatus = (order) => String(order?.status || '').toLowerCase() === 'pending'
+const sameText = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase()
+
+function readSessionJson(key, fallback) {
+  try {
+    return JSON.parse(sessionStorage.getItem(key) || 'null') || fallback
+  } catch {
+    return fallback
+  }
+}
+
+const storeSuccessfulOrder = (order) =>
+  sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(order))
+
+function readPendingCashfreeOrder() {
+  try {
+    return JSON.parse(localStorage.getItem(PENDING_CASHFREE_ORDER_STORAGE_KEY) || 'null')
+  } catch {
+    return null
+  }
+}
+
+const clearPendingCashfreeOrder = () =>
+  localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+
+const rememberIntendedRoute = (path) => {
+  const route = getProtectedRoute(path)
+  if (route) sessionStorage.setItem(INTENDED_ROUTE_SESSION_KEY, route.path)
+}
+
+// Two frames let the destination render before the scroll position is applied.
+const restoreScroll = (top) =>
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => window.scrollTo({ top, behavior: 'auto' })),
+  )
+
+const scrollToCatalog = () =>
+  document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' })
+const scrollToCatalogAfterPaint = () => requestAnimationFrame(scrollToCatalog)
+
+const findCategoryRoute = (routes, id, name) =>
+  id
+    ? routes.find((item) => String(item.id) === String(id))
+    : routes.find((item) => sameText(item.name, name))
+
+function upsertMeta(attribute, key, content) {
+  const selector = `meta[${attribute}="${key}"]`
+  let element = document.head.querySelector(selector)
+  if (!element) {
+    element = document.createElement('meta')
+    element.setAttribute(attribute, key)
+    document.head.appendChild(element)
+  }
+  element.setAttribute('content', content)
+}
+
+function applyContentPageSeo(page) {
+  const [title, description] = CONTENT_PAGE_SEO[page] || []
+  if (!title || !description) return
+  const canonicalUrl = `${SITE_URL}${CONTENT_PAGE_PATHS[page]}`
+  document.title = title
+  upsertMeta('name', 'description', description)
+  upsertMeta('property', 'og:title', title)
+  upsertMeta('property', 'og:description', description)
+  upsertMeta('property', 'og:url', canonicalUrl)
+  upsertMeta('property', 'og:type', 'website')
+  upsertMeta('property', 'og:site_name', 'Pride Circuit')
+  upsertMeta('name', 'twitter:card', 'summary')
+  upsertMeta('name', 'twitter:title', title)
+  upsertMeta('name', 'twitter:description', description)
+  upsertMeta('name', 'twitter:url', canonicalUrl)
+  let canonical = document.head.querySelector('link[rel="canonical"]')
+  if (!canonical) {
+    canonical = document.createElement('link')
+    canonical.rel = 'canonical'
+    document.head.appendChild(canonical)
+  }
+  canonical.href = canonicalUrl
+}
+
 function getContentPageFromPath(pathname) {
   return Object.keys(CONTENT_PAGE_PATHS).find((page) => CONTENT_PAGE_PATHS[page] === pathname)
 }
@@ -197,24 +317,23 @@ function parseLegacyProductsHash(hash) {
   if (hash !== LEGACY_PRODUCTS_HASH_PREFIX && !hash.startsWith(`${LEGACY_PRODUCTS_HASH_PREFIX}?`)) {
     return null
   }
-  const queryString = hash.slice(LEGACY_PRODUCTS_HASH_PREFIX.length + 1)
-  const params = new URLSearchParams(queryString)
+  const params = new URLSearchParams(hash.slice(LEGACY_PRODUCTS_HASH_PREFIX.length + 1))
   return {
     category: params.get('category') || 'All',
     query: params.get('query') || '',
   }
 }
 
-// Keep a single entry point for previously shared hash URLs. New navigation uses paths.
+// Single entry point for previously shared hash URLs. New navigation uses paths.
 function replaceLegacyHashRoute(products, taxonomyRoutes) {
-  const hash = window.location.hash
+  const { hash, pathname, search } = window.location
   const legacyProducts = parseLegacyProductsHash(hash)
   if (legacyProducts) {
-    const categoryMatches = taxonomyRoutes.categories.filter(
-      (category) => category.name.trim().toLowerCase() === legacyProducts.category.trim().toLowerCase(),
+    const categoryMatches = taxonomyRoutes.categories.filter((category) =>
+      sameText(category.name, legacyProducts.category),
     )
     const category = categoryMatches.length === 1 ? categoryMatches[0] : null
-    const extraParams = new URLSearchParams(window.location.search)
+    const extraParams = new URLSearchParams(search)
     extraParams.delete('category')
     if (legacyProducts.query) extraParams.set('query', legacyProducts.query)
     const targetPath = category?.path || createProductsPath(legacyProducts.category, legacyProducts.query)
@@ -235,33 +354,31 @@ function replaceLegacyHashRoute(products, taxonomyRoutes) {
     window.history.replaceState({ prideProtectedRedirect: path }, '', path)
     return true
   }
-  if (hash === '#reviews' && window.location.pathname.startsWith('/product/')) {
-    const productPath = window.location.pathname.replace(/\/+$/, '')
-    window.history.replaceState(
-      window.history.state,
-      '',
-      `${productPath}/reviews${window.location.search}`,
-    )
+  if (hash === '#reviews' && pathname.startsWith('/product/')) {
+    const productPath = pathname.replace(/\/+$/, '')
+    window.history.replaceState(window.history.state, '', `${productPath}/reviews${search}`)
     return true
   }
   if (hash.startsWith(LEGACY_PRODUCT_HASH_PREFIX)) {
     const legacyProduct = hash.slice(LEGACY_PRODUCT_HASH_PREFIX.length)
     const isReviewsPage = legacyProduct.endsWith(LEGACY_PRODUCT_REVIEWS_SUFFIX)
-    const identifier = decodeURIComponent(isReviewsPage ? legacyProduct.slice(0, -LEGACY_PRODUCT_REVIEWS_SUFFIX.length) : legacyProduct)
-    const product = products.find((item) => String(item.id) === identifier || String(item.slug || '') === identifier)
+    const identifier = decodeURIComponent(
+      isReviewsPage ? legacyProduct.slice(0, -LEGACY_PRODUCT_REVIEWS_SUFFIX.length) : legacyProduct,
+    )
+    const product = products.find(
+      (item) => String(item.id) === identifier || String(item.slug || '') === identifier,
+    )
     if (product) {
       window.history.replaceState(
         { prideProduct: product.id },
         '',
-        `${getProductPath(product)}${isReviewsPage ? '/reviews' : ''}${window.location.search}`,
+        `${getProductPath(product)}${isReviewsPage ? '/reviews' : ''}${search}`,
       )
       return true
     }
   }
   return false
 }
-
-const publicSlug = slugify
 
 function parsePublicPath(pathname) {
   const path = String(pathname || '').replace(/\/+$/, '') || '/'
@@ -302,12 +419,84 @@ function parsePublicPath(pathname) {
   return null
 }
 
-function getSessionItems(key, fallback) {
-  try {
-    return JSON.parse(sessionStorage.getItem(key) || 'null') || fallback
-  } catch {
-    return fallback
+// Resolves category/subcategory for catalog URLs and canonicalises the address bar.
+function resolveCatalogRoute(publicPath, taxonomyRoutes) {
+  const routeParams = new URLSearchParams(window.location.search)
+  let categoryRoute = null
+  let subcategoryRoute = null
+
+  if (publicPath.type === 'category') {
+    const { legacy, categorySlug, subcategorySlug } = publicPath
+    const categoryMatches = taxonomyRoutes.categories.filter((item) =>
+      legacy ? slugify(item.name) === categorySlug : item.slug === categorySlug,
+    )
+    if (categoryMatches.length === 1) categoryRoute = categoryMatches[0]
+    if (categoryRoute && subcategorySlug) {
+      const subcategoryMatches = taxonomyRoutes.subcategories.filter(
+        (item) =>
+          String(item.categoryId) === String(categoryRoute.id) &&
+          (legacy ? slugify(item.name) === subcategorySlug : item.slug === subcategorySlug),
+      )
+      if (subcategoryMatches.length === 1) subcategoryRoute = subcategoryMatches[0]
+    }
+    if (categoryRoute && (legacy || !subcategorySlug || subcategoryRoute)) {
+      const cleanPath = subcategoryRoute?.path || categoryRoute.path
+      const cleanUrl = new URL(cleanPath, window.location.origin)
+      routeParams.forEach((value, key) => cleanUrl.searchParams.append(key, value))
+      if (legacy || window.location.pathname.replace(/\/$/, '') !== cleanPath.replace(/\/$/, '')) {
+        window.history.replaceState(window.history.state, '', `${cleanUrl.pathname}${cleanUrl.search}`)
+      }
+    }
+  } else {
+    const requestedCategory = routeParams.get('category') || ''
+    if (requestedCategory && requestedCategory !== 'All') {
+      const categoryMatches = taxonomyRoutes.categories.filter((item) =>
+        sameText(item.name, requestedCategory),
+      )
+      if (categoryMatches.length === 1) {
+        categoryRoute = categoryMatches[0]
+        const cleanUrl = new URL(categoryRoute.path, window.location.origin)
+        routeParams.forEach((value, key) => {
+          if (key !== 'category') cleanUrl.searchParams.append(key, value)
+        })
+        window.history.replaceState(window.history.state, '', `${cleanUrl.pathname}${cleanUrl.search}`)
+      }
+    }
   }
+
+  return {
+    categoryRoute,
+    subcategoryRoute,
+    categoryName: categoryRoute?.name || routeParams.get('category') || '',
+    query: routeParams.get('query') || '',
+  }
+}
+
+function LoadingSection({ label }) {
+  return (
+    <section
+      className="grid min-h-[55vh] place-items-center px-6 text-center"
+      aria-live="polite"
+      aria-busy="true"
+    >
+      <div>
+        <span className="mx-auto block size-9 animate-spin rounded-full border-4 border-[#75916f]/25 border-t-[#536a50]" />
+        <p className="mt-4 text-sm font-bold text-[#425443]">{label}</p>
+      </div>
+    </section>
+  )
+}
+
+function StatusCard({ title, description, children }) {
+  return (
+    <section className="grid min-h-[55vh] place-items-center px-6 text-center">
+      <div className="max-w-md rounded-[28px] bg-white p-8 shadow-sm">
+        <h1 className="text-lg font-extrabold text-slate-900">{title}</h1>
+        <p className="mt-3 text-xs font-semibold leading-5 text-slate-500">{description}</p>
+        {children}
+      </div>
+    </section>
+  )
 }
 
 export default function UserApp({
@@ -339,6 +528,8 @@ export default function UserApp({
   const hydrateCart = cart.hydrate
   const cartPersistence = cart.persistence
   const cartPersistenceRef = useRef(cartPersistence)
+
+  // Catalog state
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('All')
   const [categoryId, setCategoryId] = useState('')
@@ -347,47 +538,50 @@ export default function UserApp({
   const [subcategoryId, setSubcategoryId] = useState('')
   const [subcategoryRoutePath, setSubcategoryRoutePath] = useState('')
   const [sortBy, setSortBy] = useState('newest')
+
+  // View state
   const [productsOpen, setProductsOpen] = useState(false)
   const [categoriesOpen, setCategoriesOpen] = useState(false)
   const [contentPage, setContentPage] = useState(null)
-  const [likedIds, setLikedIds] = useState([])
-  const likedIdsRef = useRef(likedIds)
-  const homeScrollPosition = useRef(
-    Number(getSessionItems(HOME_SCROLL_SESSION_KEY, 0)) || 0,
-  )
   const [selectedProduct, setSelectedProduct] = useState(null)
   const [productRouteStatus, setProductRouteStatus] = useState(() =>
-    parsePublicPath(window.location.pathname)?.type === 'product'
-      ? 'pending'
-      : '',
+    parsePublicPath(window.location.pathname)?.type === 'product' ? 'pending' : '',
   )
   const [reviewsOpen, setReviewsOpen] = useState(false)
   const [authOpen, setAuthOpen] = useState(false)
   const [authInitialMode, setAuthInitialMode] = useState('login')
-  const [checkoutOpen, setCheckoutOpen] = useState(() =>
-    getProtectedRoute(window.location.pathname)?.page === 'checkout',
+  const [checkoutOpen, setCheckoutOpen] = useState(
+    () => getProtectedRoute(window.location.pathname)?.page === 'checkout',
   )
   const [checkoutSelection, setCheckoutSelection] = useState(null)
   const [checkoutCouponCode, setCheckoutCouponCode] = useState('')
   const [successfulOrder, setSuccessfulOrder] = useState(null)
   const [cashfreeRetrying, setCashfreeRetrying] = useState(false)
   const [orderToViewId, setOrderToViewId] = useState(null)
+  const [accountSection, setAccountSection] = useState(null)
+  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+
+  // Pending post-login actions
   const [pendingCheckout, setPendingCheckout] = useState(false)
   const [pendingCart, setPendingCart] = useState(false)
   const [pendingWishlistRequest, setPendingWishlistRequest] = useState(null)
-  const [accountSection, setAccountSection] = useState(null)
-  const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false)
+
+  // Account state
   const [user, setUser] = useState(null)
   const [authStatus, setAuthStatus] = useState('loading')
   const [accountReady, setAccountReady] = useState(false)
   const [accountError, setAccountError] = useState('')
   const [accountLoadAttempt, setAccountLoadAttempt] = useState(0)
-  const [localOrders, setOrders] = useState([])
+  const [likedIds, setLikedIds] = useState([])
+  const [orders, setOrders] = useState([])
   const [savedAddresses, setSavedAddresses] = useState([])
   const [savedPayments, setSavedPayments] = useState([])
   const [userReturns, setUserReturns] = useState([])
   const [couponUsage, setCouponUsage] = useState({})
   const [toast, setToast] = useState('')
+
+  const likedIdsRef = useRef(likedIds)
+  const homeScrollPosition = useRef(Number(readSessionJson(HOME_SCROLL_SESSION_KEY, 0)) || 0)
   const toastTimer = useRef(null)
   const onCustomerAuthenticatedRef = useRef(onCustomerAuthenticated)
   const accountHydrated = useRef(false)
@@ -410,44 +604,69 @@ export default function UserApp({
   const activeUserUid = useRef(null)
   const historyRouteSynced = useRef(false)
 
+  const notify = useCallback((message, duration = TOAST_DURATION_MS) => {
+    setToast(message)
+    clearTimeout(toastTimer.current)
+    toastTimer.current = setTimeout(() => setToast(''), duration)
+  }, [])
+
+  useEffect(() => () => clearTimeout(toastTimer.current), [])
+
   useEffect(() => {
-    if (!contentPage) return
-    const [title, description] = CONTENT_PAGE_SEO[contentPage] || []
-    if (!title || !description) return
-    document.title = title
-    const setMeta = (selector, attribute, key, value) => {
-      let element = document.head.querySelector(selector)
-      if (!element) {
-        element = document.createElement('meta')
-        element.setAttribute(attribute, key)
-        document.head.appendChild(element)
+    onCustomerAuthenticatedRef.current = onCustomerAuthenticated
+  }, [onCustomerAuthenticated])
+
+  const selectCatalog = useCallback((selection) => {
+    const next = { ...EMPTY_CATALOG_SELECTION, ...selection }
+    setCategory(next.category)
+    setCategoryId(next.categoryId)
+    setCategoryRoutePath(next.categoryRoutePath)
+    setSubcategory(next.subcategory)
+    setSubcategoryId(next.subcategoryId)
+    setSubcategoryRoutePath(next.subcategoryRoutePath)
+  }, [])
+
+  // Closes every storefront view, then opens the requested one.
+  const showView = useCallback((view = null, page = null) => {
+    setSuccessfulOrder(null)
+    setCheckoutOpen(false)
+    setSelectedProduct(null)
+    setReviewsOpen(false)
+    setProductsOpen(view === 'products')
+    setCategoriesOpen(view === 'categories')
+    setContentPage(view === 'content' ? page : null)
+    setAccountSection(null)
+  }, [])
+
+  const showProtectedRoute = useCallback(
+    (route) => {
+      showView()
+      if (route.page === 'order-success') {
+        const savedOrder = readSessionJson(ORDER_SUCCESS_SESSION_KEY, null)
+        orderSuccessHistoryActive.current = Boolean(savedOrder)
+        setSuccessfulOrder(savedOrder)
+        setCheckoutOpen(false)
+        setAccountSection(savedOrder ? null : 'orders')
+      } else if (route.page === 'checkout') {
+        checkoutHistoryActive.current = true
+        setCheckoutOpen(true)
+        setAccountSection(null)
+      } else {
+        checkoutHistoryActive.current = false
+        setCheckoutOpen(false)
+        setOrderToViewId(null)
+        setAccountSection(route.section)
       }
-      element.setAttribute('content', value)
-    }
-    const canonicalUrl = `https://pridecircuit.in${CONTENT_PAGE_PATHS[contentPage]}`
-    setMeta('meta[name="description"]', 'name', 'description', description)
-    setMeta('meta[property="og:title"]', 'property', 'og:title', title)
-    setMeta('meta[property="og:description"]', 'property', 'og:description', description)
-    setMeta('meta[property="og:url"]', 'property', 'og:url', canonicalUrl)
-    setMeta('meta[property="og:type"]', 'property', 'og:type', 'website')
-    setMeta('meta[property="og:site_name"]', 'property', 'og:site_name', 'Pride Circuit')
-    setMeta('meta[name="twitter:card"]', 'name', 'twitter:card', 'summary')
-    setMeta('meta[name="twitter:title"]', 'name', 'twitter:title', title)
-    setMeta('meta[name="twitter:description"]', 'name', 'twitter:description', description)
-    setMeta('meta[name="twitter:url"]', 'name', 'twitter:url', canonicalUrl)
-    let canonical = document.head.querySelector('link[rel="canonical"]')
-    if (!canonical) {
-      canonical = document.createElement('link')
-      canonical.rel = 'canonical'
-      document.head.appendChild(canonical)
-    }
-    canonical.href = canonicalUrl
+    },
+    [showView],
+  )
+
+  useEffect(() => {
+    if (contentPage) applyContentPageSeo(contentPage)
   }, [contentPage])
 
   const finalizePaidOrderLocally = (order) => {
-    if (!order?.id || !['paid', 'successful', 'captured'].includes(
-      String(order.paymentStatus || '').toLowerCase(),
-    ) || finalizedPaidOrderIds.current.has(order.id)) return
+    if (!order?.id || !isPaidOrder(order) || finalizedPaidOrderIds.current.has(order.id)) return
     finalizedPaidOrderIds.current.add(order.id)
     if (order.couponCode) {
       setCouponUsage((current) => ({
@@ -471,97 +690,73 @@ export default function UserApp({
     }
     accountStateRef.current = updatedAccount
     accountSnapshot.current = JSON.stringify(updatedAccount)
-    cart.removeMany(order.items.map((item) =>
-      variantCartKey(item.productId, item.variantId),
-    ))
+    cart.removeMany(order.items.map((item) => variantCartKey(item.productId, item.variantId)))
   }
   finalizePaidOrderLocallyRef.current = finalizePaidOrderLocally
 
+  // Keeps the success page in sync with live order updates.
   useEffect(() => {
     if (!successfulOrder?.id) return
-    const latestOrder = localOrders.find((order) => order.id === successfulOrder.id)
+    const latestOrder = orders.find((order) => order.id === successfulOrder.id)
     if (!latestOrder) return
     finalizePaidOrderLocallyRef.current?.(latestOrder)
-    if (['paid', 'successful', 'captured'].includes(
-      String(latestOrder.paymentStatus || '').toLowerCase(),
-    )) {
+    if (isPaidOrder(latestOrder)) {
       clearCheckoutSession(user?.uid)
       setCheckoutSelection(null)
     }
     if (JSON.stringify(latestOrder) === JSON.stringify(successfulOrder)) return
     setSuccessfulOrder(latestOrder)
-    sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
-  }, [localOrders, successfulOrder, user?.uid])
+    storeSuccessfulOrder(latestOrder)
+  }, [orders, successfulOrder, user?.uid])
 
+  // Restores the redirect result and reconciles payments left pending (e.g. tab closed mid-payment).
   useEffect(() => {
-    if (!user?.uid || !localOrders.length) return undefined
+    if (!user?.uid || !orders.length) return undefined
     let active = true
     const providerOrderId = new URLSearchParams(window.location.search).get('order_id')
-    let rememberedPayment = null
-    try {
-      rememberedPayment = JSON.parse(
-        localStorage.getItem(PENDING_CASHFREE_ORDER_STORAGE_KEY) || 'null',
-      )
-    } catch {
-      rememberedPayment = null
-    }
+    const rememberedPayment = readPendingCashfreeOrder()
+    const rememberedForUser = rememberedPayment?.uid === user.uid
     const redirectedOrder = providerOrderId
-  ? localOrders.find((order) => order.cashfreeOrderId === providerOrderId)
-  : rememberedPayment?.uid === user.uid
-    ? localOrders.find((order) => order.id === rememberedPayment.orderId)
-    : null
-      if (redirectedOrder) {
-        const isOrderResultPage =
-          window.location.pathname === '/order-success'
+      ? orders.find((order) => order.cashfreeOrderId === providerOrderId)
+      : rememberedForUser
+        ? orders.find((order) => order.id === rememberedPayment.orderId)
+        : null
 
-        if (isOrderResultPage) {
-          setSuccessfulOrder(redirectedOrder)
-          sessionStorage.setItem(
-            ORDER_SUCCESS_SESSION_KEY,
-            JSON.stringify(redirectedOrder),
-          )
-        }
-
-        if (
-          String(redirectedOrder.status || '').toLowerCase() !== 'pending' &&
-          rememberedPayment?.uid === user.uid &&
-          rememberedPayment?.orderId === redirectedOrder.id
-        ) {
-          localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
-        }
+    if (redirectedOrder) {
+      if (window.location.pathname === '/order-success') {
+        setSuccessfulOrder(redirectedOrder)
+        storeSuccessfulOrder(redirectedOrder)
       }
+      if (
+        !isPendingStatus(redirectedOrder) &&
+        rememberedForUser &&
+        rememberedPayment.orderId === redirectedOrder.id
+      ) {
+        clearPendingCashfreeOrder()
+      }
+    }
+
     recoverPendingCashfreePayments({
-      orders: localOrders,
+      orders,
       verifyPayment: verifyCustomerCashfreePayment,
       attemptedKeys: paymentRecoveryAttempts.current,
     }).then((recoveredOrders) => {
       if (!active || !recoveredOrders.length) return
       const recoveredById = new Map(recoveredOrders.map((order) => [order.id, order]))
       recoveredOrders.forEach((order) => finalizePaidOrderLocallyRef.current?.(order))
-      recoveredOrders.forEach((order) => {
-        if (String(order.status || '').toLowerCase() !== 'pending') {
-          localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
-        }
-      })
-      setOrders((current) => current.map((order) =>
-        recoveredById.get(order.id) || order,
-      ))
+      if (recoveredOrders.some((order) => !isPendingStatus(order))) clearPendingCashfreeOrder()
+      setOrders((current) => current.map((order) => recoveredById.get(order.id) || order))
       setSuccessfulOrder((current) => {
         const recovered = current?.id ? recoveredById.get(current.id) : null
-        if (recovered) {
-          sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(recovered))
-          return recovered
-        }
-        return current
+        if (!recovered) return current
+        storeSuccessfulOrder(recovered)
+        return recovered
       })
     })
-    return () => { active = false }
-  }, [user?.uid, localOrders])
-
-  const rememberIntendedRoute = (path) => {
-    const route = getProtectedRoute(path)
-    if (route) sessionStorage.setItem(INTENDED_ROUTE_SESSION_KEY, route.path)
-  }
+    return () => {
+      active = false
+    }
+  }, [user?.uid, orders])
 
   const clearAuthenticatedState = useCallback(() => {
     clearCheckoutSession(activeUserUid.current)
@@ -597,7 +792,60 @@ export default function UserApp({
     setAccountReady(false)
     setAccountError('')
   }, [hydrateCart])
-  const orders = localOrders
+
+  const applyAccountToState = useCallback(
+    (account) => {
+      setLikedIds(account.wishlistIds)
+      setSavedAddresses(account.addresses)
+      setSavedPayments(account.paymentMethods)
+      hydrateCart(account)
+    },
+    [hydrateCart],
+  )
+
+  // Reverts local account state to the last server-confirmed copy.
+  const rollbackAccountState = useCallback(() => {
+    pendingAccountSnapshot.current = ''
+    const rollbackAccount = remoteAccountRef.current
+    accountStateRef.current = rollbackAccount
+    accountSnapshot.current = JSON.stringify(rollbackAccount)
+    applyAccountToState(rollbackAccount)
+  }, [applyAccountToState])
+
+  // Serialises account writes so older saves can never overwrite newer ones.
+  const enqueueAccountSave = useCallback((uid, account) => {
+    const save = accountSaveQueue.current
+      .catch(() => undefined)
+      .then(() => saveUserAccount(uid, account))
+    accountSaveQueue.current = save
+    return save
+  }, [])
+
+  const signOutDisabledAccount = useCallback(() => {
+    clearAuthenticatedState()
+    setAuthStatus('unauthenticated')
+    notify(ACCOUNT_DISABLED_MESSAGE, ERROR_TOAST_DURATION_MS)
+    void signOutUser().catch(() => undefined)
+  }, [clearAuthenticatedState, notify])
+
+  const startUserSession = useCallback(
+    (authenticatedUser) => {
+      const session = transitionAccountSession(activeUserUid, authenticatedUser.uid)
+      if (session.shouldClearPreviousUser) {
+        clearAuthenticatedState()
+        // clearAuthenticatedState also clears the active UID.
+        activeUserUid.current = authenticatedUser.uid
+      }
+      if (session.userChanged) {
+        setAccountReady(false)
+        setAccountError('')
+      }
+      setUser(authenticatedUser)
+      setAuthStatus('authenticated')
+      onCustomerAuthenticatedRef.current?.(authenticatedUser)
+    },
+    [clearAuthenticatedState],
+  )
 
   useEffect(() => {
     if (!user?.uid) return
@@ -610,15 +858,16 @@ export default function UserApp({
     })
   }, [user?.uid])
 
+  // Re-read whenever checkout opens so the draft is always fresh.
   const checkoutDraft = useMemo(
     () => readCheckoutDraft(user?.uid),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [checkoutOpen, user?.uid],
   )
   const persistCheckoutDraft = useCallback(
     (draft) => writeCheckoutDraft(user?.uid, draft),
     [user?.uid],
   )
-  const returnRequests = userReturns
   const customerEmail = user?.email || ''
   const customerCoupons = useMemo(
     () =>
@@ -631,10 +880,7 @@ export default function UserApp({
     [couponUsage, coupons, customerEmail],
   )
   const activeCheckoutItems = useMemo(
-    () =>
-      checkoutSelection
-        ? resolveCheckoutSelection(checkoutSelection, products)
-        : cart.items,
+    () => (checkoutSelection ? resolveCheckoutSelection(checkoutSelection, products) : cart.items),
     [cart.items, checkoutSelection, products],
   )
 
@@ -649,34 +895,26 @@ export default function UserApp({
     })
   }, [cartPersistence, likedIds, savedAddresses, savedPayments])
 
+  // Route <-> view synchronisation (initial load, back/forward, legacy URLs).
   useEffect(() => {
     let active = true
-    const handleHistoryBack = async (event) => {
+    const handleRouteChange = async (event) => {
       replaceLegacyHashRoute(products, taxonomyRoutes)
-      const shouldResetScroll =
-        event?.type === 'popstate' || !historyRouteSynced.current
-      const restoredScrollPosition = event?.type === 'popstate'
+      const isPopState = event?.type === 'popstate'
+      const shouldResetScroll = isPopState || !historyRouteSynced.current
+      const restoredScrollPosition = isPopState
         ? Math.max(0, Number(event.state?.prideScrollPosition) || 0)
         : 0
       historyRouteSynced.current = true
       const resetScroll = () => {
-        if (shouldResetScroll && !window.location.hash) {
-          window.requestAnimationFrame(() => {
-            window.requestAnimationFrame(() => {
-              window.scrollTo({ top: restoredScrollPosition, behavior: 'auto' })
-            })
-          })
-        }
+        if (shouldResetScroll && !window.location.hash) restoreScroll(restoredScrollPosition)
       }
+
       const protectedRoute = getProtectedRoute(window.location.pathname)
       if (protectedRoute && authStatus === 'loading') return
       if (protectedRoute && authStatus === 'unauthenticated') {
         rememberIntendedRoute(protectedRoute.path)
-        window.history.replaceState(
-          { prideProtectedRedirect: protectedRoute.path },
-          '',
-          '/',
-        )
+        window.history.replaceState({ prideProtectedRedirect: protectedRoute.path }, '', '/')
         checkoutHistoryActive.current = false
         setCheckoutOpen(false)
         setSuccessfulOrder(null)
@@ -688,31 +926,11 @@ export default function UserApp({
       if (protectedRoute && authStatus === 'authenticated') {
         orderSuccessHistoryActive.current = false
         checkoutHistoryActive.current = false
-        setSuccessfulOrder(null)
-        setSelectedProduct(null)
-        setReviewsOpen(false)
-        setProductsOpen(false)
-        setCategoriesOpen(false)
-        setContentPage(null)
-        if (protectedRoute.page === 'order-success') {
-          const savedOrder = getSessionItems(ORDER_SUCCESS_SESSION_KEY, null)
-          orderSuccessHistoryActive.current = Boolean(savedOrder)
-          checkoutHistoryActive.current = false
-          setSuccessfulOrder(savedOrder)
-          setCheckoutOpen(false)
-          setAccountSection(savedOrder ? null : 'orders')
-        } else if (protectedRoute.page === 'checkout') {
-          checkoutHistoryActive.current = true
-          setCheckoutOpen(true)
-          setAccountSection(null)
-        } else {
-          setCheckoutOpen(false)
-          setOrderToViewId(null)
-          setAccountSection(protectedRoute.section)
-        }
+        showProtectedRoute(protectedRoute)
         resetScroll()
         return
       }
+
       if (orderSuccessHistoryActive.current && window.location.pathname !== '/order-success') {
         setSuccessfulOrder(null)
         orderSuccessHistoryActive.current = false
@@ -721,49 +939,28 @@ export default function UserApp({
         setCheckoutOpen(false)
         checkoutHistoryActive.current = false
       }
+
       const publicPath = parsePublicPath(window.location.pathname)
       if (publicPath?.type === 'content') {
-        setContentPage(publicPath.contentPage)
-        setProductsOpen(false)
-        setCategoriesOpen(false)
-        setSelectedProduct(null)
-        setReviewsOpen(false)
-        setCheckoutOpen(false)
-        setSuccessfulOrder(null)
-        setAccountSection(null)
+        showView('content', publicPath.contentPage)
         resetScroll()
         return
       }
-      if (publicPath?.type !== 'product') {
-        setProductRouteStatus('')
-      }
+      if (publicPath?.type !== 'product') setProductRouteStatus('')
       if (publicPath?.type === 'categories') {
-        setCategoriesOpen(true)
-        setSuccessfulOrder(null)
-        setCheckoutOpen(false)
-        setSelectedProduct(null)
-        setReviewsOpen(false)
-        setProductsOpen(false)
-        setContentPage(null)
-        setAccountSection(null)
+        showView('categories')
         resetScroll()
         return
       }
       setCategoriesOpen(false)
+
       if (publicPath?.type === 'product') {
-        const pathProductBySlug = products.find(
-          (product) => String(product.slug || '') === publicPath.productId,
-        )
-        const pathProductById = !pathProductBySlug
-          ? products.find((product) => String(product.id) === publicPath.productId)
-          : null
-        let resolvedProduct = pathProductBySlug || pathProductById
+        let resolvedProduct =
+          products.find((product) => String(product.slug || '') === publicPath.productId) ||
+          products.find((product) => String(product.id) === publicPath.productId)
         if (!resolvedProduct) {
-          if (productsLoading) {
-            setProductRouteStatus('pending')
-            return
-          }
           setProductRouteStatus('pending')
+          if (productsLoading) return
           try {
             resolvedProduct = await getProductBySlugOrId(publicPath.productId)
           } catch {
@@ -783,13 +980,12 @@ export default function UserApp({
           resetScroll()
           return
         }
+        const isLegacyIdPath = window.location.pathname.startsWith('/product/id/')
         const legacyIdRoute = Boolean(
           resolvedProduct.slug &&
-            (window.location.pathname.startsWith('/product/id/') ||
-              String(resolvedProduct.id) === publicPath.productId),
+            (isLegacyIdPath || String(resolvedProduct.id) === publicPath.productId),
         )
-        if (window.location.pathname.startsWith('/product/id/') ||
-          (legacyIdRoute && resolvedProduct.slug !== publicPath.productId)) {
+        if (isLegacyIdPath || (legacyIdRoute && resolvedProduct.slug !== publicPath.productId)) {
           window.history.replaceState(
             { prideProduct: resolvedProduct.id },
             '',
@@ -806,49 +1002,9 @@ export default function UserApp({
         resetScroll()
         return
       }
+
       if (publicPath?.type === 'products' || publicPath?.type === 'category') {
-        const routeParams = new URLSearchParams(window.location.search)
-        let selectedCategoryRoute = null
-        let selectedSubcategoryRoute = null
-        if (publicPath.type === 'category') {
-          const categoryMatches = publicPath.legacy
-            ? taxonomyRoutes.categories.filter((item) => publicSlug(item.name) === publicPath.categorySlug)
-            : taxonomyRoutes.categories.filter((item) => item.slug === publicPath.categorySlug)
-          if (categoryMatches.length === 1) selectedCategoryRoute = categoryMatches[0]
-          if (selectedCategoryRoute && publicPath.subcategorySlug) {
-            const subcategoryMatches = taxonomyRoutes.subcategories.filter((item) =>
-              String(item.categoryId) === String(selectedCategoryRoute.id) &&
-              (publicPath.legacy
-                ? publicSlug(item.name) === publicPath.subcategorySlug
-                : item.slug === publicPath.subcategorySlug),
-            )
-            if (subcategoryMatches.length === 1) selectedSubcategoryRoute = subcategoryMatches[0]
-          }
-          if (selectedCategoryRoute && (publicPath.legacy || !publicPath.subcategorySlug || selectedSubcategoryRoute)) {
-            const cleanPath = selectedSubcategoryRoute?.path || selectedCategoryRoute.path
-            const cleanUrl = new URL(cleanPath, window.location.origin)
-            routeParams.forEach((value, key) => cleanUrl.searchParams.append(key, value))
-            if (publicPath.legacy || window.location.pathname.replace(/\/$/, '') !== cleanPath.replace(/\/$/, '')) {
-              window.history.replaceState(window.history.state, '', `${cleanUrl.pathname}${cleanUrl.search}`)
-            }
-          }
-        } else {
-          const requestedCategory = routeParams.get('category') || ''
-          if (requestedCategory && requestedCategory !== 'All') {
-            const categoryMatches = taxonomyRoutes.categories.filter(
-              (item) => item.name.trim().toLowerCase() === requestedCategory.trim().toLowerCase(),
-            )
-            if (categoryMatches.length === 1) {
-              selectedCategoryRoute = categoryMatches[0]
-              const cleanUrl = new URL(selectedCategoryRoute.path, window.location.origin)
-              routeParams.forEach((value, key) => {
-                if (key !== 'category') cleanUrl.searchParams.append(key, value)
-              })
-              window.history.replaceState(window.history.state, '', `${cleanUrl.pathname}${cleanUrl.search}`)
-            }
-          }
-        }
-        const requestedCategory = selectedCategoryRoute?.name || routeParams.get('category') || ''
+        const route = resolveCatalogRoute(publicPath, taxonomyRoutes)
         productsHistoryActive.current = true
         productHistoryActive.current = false
         productReturnSection.current = null
@@ -856,16 +1012,19 @@ export default function UserApp({
         setSelectedProduct(null)
         setReviewsOpen(false)
         setAccountSection(null)
-        setCategory(requestedCategory || 'All')
-        setCategoryId(selectedCategoryRoute?.id || '')
-        setCategoryRoutePath(selectedCategoryRoute?.path || '')
-        setSubcategory(selectedSubcategoryRoute?.name || '')
-        setSubcategoryId(selectedSubcategoryRoute?.id || '')
-        setSubcategoryRoutePath(selectedSubcategoryRoute?.path || '')
-        setQuery(routeParams.get('query') || '')
+        selectCatalog({
+          category: route.categoryName || 'All',
+          categoryId: route.categoryRoute?.id || '',
+          categoryRoutePath: route.categoryRoute?.path || '',
+          subcategory: route.subcategoryRoute?.name || '',
+          subcategoryId: route.subcategoryRoute?.id || '',
+          subcategoryRoutePath: route.subcategoryRoute?.path || '',
+        })
+        setQuery(route.query)
         resetScroll()
         return
       }
+
       if (productHistoryActive.current) {
         setSelectedProduct(null)
         setReviewsOpen(false)
@@ -885,137 +1044,82 @@ export default function UserApp({
       if (window.location.pathname === '/') {
         setAccountSection(null)
         setContentPage(null)
-        if (shouldResetScroll) {
-          const savedHomeScroll = homeScrollPosition.current
-          requestAnimationFrame(() => {
-            requestAnimationFrame(() => {
-              window.scrollTo({ top: savedHomeScroll, behavior: 'auto' })
-            })
-          })
-        }
+        if (shouldResetScroll) restoreScroll(homeScrollPosition.current)
       }
     }
-    handleHistoryBack()
-    window.addEventListener('popstate', handleHistoryBack)
+    handleRouteChange()
+    window.addEventListener('popstate', handleRouteChange)
     return () => {
       active = false
-      window.removeEventListener('popstate', handleHistoryBack)
+      window.removeEventListener('popstate', handleRouteChange)
     }
-  }, [authStatus, categories, products, productsLoading, subcategories, taxonomyRoutes])
-
-  const notify = (message) => {
-    setToast(message)
-    clearTimeout(toastTimer.current)
-    toastTimer.current = setTimeout(() => setToast(''), 2600)
-  }
-
-  useEffect(() => {
-    onCustomerAuthenticatedRef.current = onCustomerAuthenticated
-  }, [onCustomerAuthenticated])
+  }, [authStatus, products, productsLoading, taxonomyRoutes, selectCatalog, showView, showProtectedRoute])
 
   useEffect(
     () =>
       observeUserSession(
         (authenticatedUser) => {
           if (authenticatedUser) {
-            const session = transitionAccountSession(
-              activeUserUid,
-              authenticatedUser.uid,
-            )
-            if (session.shouldClearPreviousUser) {
-              clearAuthenticatedState()
-              // clearAuthenticatedState also clears the active UID.
-              activeUserUid.current = authenticatedUser.uid
-            }
-            if (session.userChanged) {
-              setAccountReady(false)
-              setAccountError('')
-            }
-            setUser(authenticatedUser)
-            setAuthStatus('authenticated')
-            onCustomerAuthenticatedRef.current?.(authenticatedUser)
-          } else {
-            const previousUid = activeUserUid.current
-            if (previousUid) clearAuthenticatedState()
-            else setUser(null)
-            activeUserUid.current = null
-            setAuthStatus('unauthenticated')
+            startUserSession(authenticatedUser)
+            return
           }
+          if (activeUserUid.current) clearAuthenticatedState()
+          else setUser(null)
+          activeUserUid.current = null
+          setAuthStatus('unauthenticated')
         },
         (error, { terminal = true } = {}) => {
           if (terminal) {
             clearAuthenticatedState()
             setAuthStatus('unauthenticated')
           }
-          setToast(error.message)
-          clearTimeout(toastTimer.current)
-          toastTimer.current = setTimeout(() => setToast(''), 4200)
+          notify(error.message, ERROR_TOAST_DURATION_MS)
         },
       ),
-    [clearAuthenticatedState],
+    [clearAuthenticatedState, notify, startUserSession],
   )
 
+  // Live account, order and return subscriptions for the signed-in user.
   useEffect(() => {
     accountHydrated.current = false
     accountSnapshot.current = ''
-    if (!user?.uid) {
-      return undefined
-    }
+    if (!user?.uid) return undefined
 
-    const handleError = () => {
-      setToast('Unable to load your account data. Check your connection and try again.')
-      clearTimeout(toastTimer.current)
-      toastTimer.current = setTimeout(() => setToast(''), 4200)
-    }
+    const handleError = () => notify(ACCOUNT_LOAD_TOAST_MESSAGE, ERROR_TOAST_DURATION_MS)
     const handleAccountError = (error) => {
       if (error?.code === 'permission-denied') {
-        clearAuthenticatedState()
-        setAuthStatus('unauthenticated')
-        setToast('This account has been disabled. Please contact support.')
-        clearTimeout(toastTimer.current)
-        toastTimer.current = setTimeout(() => setToast(''), 4200)
-        void signOutUser().catch(() => undefined)
+        signOutDisabledAccount()
         return
       }
-      setAccountError(
-        'Unable to load your saved cart and account data. Check your connection and try again.',
-      )
+      setAccountError(ACCOUNT_LOAD_ERROR_MESSAGE)
       handleError()
     }
     const unsubscribers = [
       subscribeToUserAccount(
         user.uid,
         (account) => {
-          if (['disabled', 'suspended'].includes(
-            String(account.status || '').trim().toLowerCase(),
-          )) {
-            clearAuthenticatedState()
-            setAuthStatus('unauthenticated')
-            setToast('This account has been disabled. Please contact support.')
-            clearTimeout(toastTimer.current)
-            toastTimer.current = setTimeout(() => setToast(''), 4200)
-            void signOutUser().catch(() => undefined)
+          if (DISABLED_ACCOUNT_STATUSES.includes(String(account.status || '').trim().toLowerCase())) {
+            signOutDisabledAccount()
             return
           }
-          setUser((current) => current?.uid === user.uid
-            ? {
-                ...current,
-                gstDetails: account.gstDetails || null,
-                gstProfiles: Array.isArray(account.gstProfiles) ? account.gstProfiles : [],
-              }
-            : current)
+          setUser((current) =>
+            current?.uid === user.uid
+              ? {
+                  ...current,
+                  gstDetails: account.gstDetails || null,
+                  gstProfiles: Array.isArray(account.gstProfiles) ? account.gstProfiles : [],
+                }
+              : current,
+          )
           const remoteAccount = normalizeAccountState(account)
           const remoteSnapshot = JSON.stringify(remoteAccount)
           remoteAccountRef.current = remoteAccount
           const keepPendingAccount =
-            pendingAccountSnapshot.current &&
-            pendingAccountSnapshot.current !== remoteSnapshot
+            pendingAccountSnapshot.current && pendingAccountSnapshot.current !== remoteSnapshot
           if (pendingAccountSnapshot.current === remoteSnapshot) {
             pendingAccountSnapshot.current = ''
           }
-          const synchronizedAccount = keepPendingAccount
-            ? accountStateRef.current
-            : remoteAccount
+          const synchronizedAccount = keepPendingAccount ? accountStateRef.current : remoteAccount
           const nextAccount = accountHydrated.current
             ? synchronizedAccount
             : mergeInitialGuestAccount(synchronizedAccount, {
@@ -1026,10 +1130,7 @@ export default function UserApp({
             accountHydrated.current ? nextAccount : remoteAccount,
           )
           accountStateRef.current = nextAccount
-          setLikedIds(nextAccount.wishlistIds)
-          setSavedAddresses(nextAccount.addresses)
-          setSavedPayments(nextAccount.paymentMethods)
-          hydrateCart(nextAccount)
+          applyAccountToState(nextAccount)
           accountHydrated.current = true
           setAccountReady(true)
           setAccountError('')
@@ -1044,7 +1145,7 @@ export default function UserApp({
       clearTimeout(accountSaveTimer.current)
       unsubscribers.forEach((unsubscribe) => unsubscribe())
     }
-  }, [user?.uid, hydrateCart, accountLoadAttempt, clearAuthenticatedState])
+  }, [user?.uid, accountLoadAttempt, applyAccountToState, notify, signOutDisabledAccount])
 
   useEffect(() => {
     if (!user?.uid) return undefined
@@ -1061,6 +1162,7 @@ export default function UserApp({
     }
   }, [user?.uid])
 
+  // Debounced account persistence (wishlist, addresses, payments, cart).
   useEffect(() => {
     if (!user?.uid || !accountHydrated.current) return undefined
     const account = {
@@ -1077,68 +1179,84 @@ export default function UserApp({
     const uid = user.uid
     clearTimeout(accountSaveTimer.current)
     accountSaveTimer.current = setTimeout(() => {
-      const save = accountSaveQueue.current
-        .catch(() => undefined)
-        .then(() => saveUserAccount(uid, account))
-      accountSaveQueue.current = save
-      void save.catch((error) => {
-        if (
-          revision !== accountSaveRevision.current ||
-          activeUserUid.current !== uid
-        ) return
-        pendingAccountSnapshot.current = ''
-        const rollbackAccount = remoteAccountRef.current
-        accountStateRef.current = rollbackAccount
-        accountSnapshot.current = JSON.stringify(rollbackAccount)
-        setLikedIds(rollbackAccount.wishlistIds)
-        setSavedAddresses(rollbackAccount.addresses)
-        setSavedPayments(rollbackAccount.paymentMethods)
-        hydrateCart(rollbackAccount)
+      void enqueueAccountSave(uid, account).catch((error) => {
+        if (revision !== accountSaveRevision.current || activeUserUid.current !== uid) return
+        rollbackAccountState()
         setToast(error.message)
       })
-    }, 350)
+    }, ACCOUNT_SAVE_DEBOUNCE_MS)
     return () => clearTimeout(accountSaveTimer.current)
-  }, [cartPersistence, hydrateCart, likedIds, savedAddresses, savedPayments, user?.uid])
+  }, [cartPersistence, enqueueAccountSave, likedIds, rollbackAccountState, savedAddresses, savedPayments, user?.uid])
 
   const filteredProducts = useMemo(() => {
-    const matchingProducts = products
-      .filter((product) => category === 'All' || (categoryId && product.categoryId ? String(product.categoryId) === String(categoryId) : product.category === category))
-      .filter((product) => !subcategory || (subcategoryId && product.subcategoryId ? String(product.subcategoryId) === String(subcategoryId) : product.subcategory === subcategory))
-      .filter((product) => matchesProductQuery(product, query))
+    const matchesCategory = (product) =>
+      category === 'All' ||
+      (categoryId && product.categoryId
+        ? String(product.categoryId) === String(categoryId)
+        : product.category === category)
+    const matchesSubcategory = (product) =>
+      !subcategory ||
+      (subcategoryId && product.subcategoryId
+        ? String(product.subcategoryId) === String(subcategoryId)
+        : product.subcategory === subcategory)
 
-    return sortCatalogProducts(matchingProducts, sortBy)
+    return sortCatalogProducts(
+      products.filter(
+        (product) =>
+          matchesCategory(product) &&
+          matchesSubcategory(product) &&
+          matchesProductQuery(product, query),
+      ),
+      sortBy,
+    )
   }, [products, query, category, categoryId, subcategory, subcategoryId, sortBy])
 
   const suggestedProducts = useMemo(() => {
-    const normalizedQuery = normalizeSearchQuery(query)
-    const queryMatches = normalizedQuery
+    const queryMatches = normalizeSearchQuery(query)
       ? products.filter((product) => matchesProductQuery(product, query))
       : []
     const popularProducts = [...products].sort(
-      (a, b) =>
-        Number(b.featured) - Number(a.featured) || b.rating - a.rating,
+      (a, b) => Number(b.featured) - Number(a.featured) || b.rating - a.rating,
     )
-
     const uniqueProducts = new Map(
-      [...queryMatches, ...popularProducts].map((product) => [
-        product.id,
-        product,
-      ]),
+      [...queryMatches, ...popularProducts].map((product) => [product.id, product]),
     )
-
     return [...uniqueProducts.values()].slice(0, 4)
   }, [products, query])
 
+  const wishlistProducts = useMemo(() => {
+    const liked = new Set(likedIds)
+    return products.filter((product) => liked.has(product.id))
+  }, [products, likedIds])
+
+  const liveSelectedProduct = useMemo(
+    () =>
+      selectedProduct
+        ? products.find((product) => String(product.id) === String(selectedProduct.id)) ||
+          selectedProduct
+        : null,
+    [products, selectedProduct],
+  )
+  const relatedProducts = useMemo(() => {
+    if (!liveSelectedProduct) return []
+    const others = products.filter((product) => product.id !== liveSelectedProduct.id)
+    const sameCategory = others.filter((product) => product.category === liveSelectedProduct.category)
+    const otherRelevant = others
+      .filter((product) => product.category !== liveSelectedProduct.category)
+      .sort((a, b) => Number(b.featured) - Number(a.featured) || b.rating - a.rating)
+    return [...sameCategory, ...otherRelevant].slice(0, 4)
+  }, [products, liveSelectedProduct])
+  const selectedProductReviews = useMemo(
+    () =>
+      liveSelectedProduct
+        ? reviews.filter((review) => String(review.productId) === String(liveSelectedProduct.id))
+        : [],
+    [reviews, liveSelectedProduct],
+  )
+
   const resetToStorefront = () => {
-    if (
-      window.location.pathname !== '/' ||
-      getProtectedRoute(window.location.pathname)
-    ) {
-      window.history.replaceState(
-        null,
-        '',
-        '/',
-      )
+    if (window.location.pathname !== '/' || getProtectedRoute(window.location.pathname)) {
+      window.history.replaceState(null, '', '/')
     }
     orderSuccessHistoryActive.current = false
     checkoutHistoryActive.current = false
@@ -1147,31 +1265,18 @@ export default function UserApp({
     productsHistoryActive.current = false
     productsReturnCatalog.current = null
     setOrderToViewId(null)
-    setSuccessfulOrder(null)
-    setCheckoutOpen(false)
-    setSelectedProduct(null)
-    setReviewsOpen(false)
-    setProductsOpen(false)
-    setCategoriesOpen(false)
-    setContentPage(null)
-    setAccountSection(null)
+    showView()
   }
 
   const rememberHomeScrollPosition = () => {
     if (window.location.pathname !== '/') return
     homeScrollPosition.current = Math.max(window.scrollY, 0)
-    sessionStorage.setItem(
-      HOME_SCROLL_SESSION_KEY,
-      JSON.stringify(homeScrollPosition.current),
-    )
+    sessionStorage.setItem(HOME_SCROLL_SESSION_KEY, JSON.stringify(homeScrollPosition.current))
   }
 
   const rememberCurrentRouteScroll = () => {
     window.history.replaceState(
-      {
-        ...(window.history.state || {}),
-        prideScrollPosition: Math.max(window.scrollY, 0),
-      },
+      { ...(window.history.state || {}), prideScrollPosition: Math.max(window.scrollY, 0) },
       '',
       `${window.location.pathname}${window.location.search}${window.location.hash}`,
     )
@@ -1180,12 +1285,7 @@ export default function UserApp({
   const navigateHome = () => {
     resetToStorefront()
     setQuery('')
-    setCategory('All')
-    setCategoryId('')
-    setCategoryRoutePath('')
-    setSubcategory('')
-    setSubcategoryId('')
-    setSubcategoryRoutePath('')
+    selectCatalog()
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -1194,20 +1294,9 @@ export default function UserApp({
     if (!pagePath) return
     rememberHomeScrollPosition()
     if (window.location.pathname !== pagePath) {
-      window.history.pushState(
-        { prideContentPage: page, prideContentPageReturn: true },
-        '',
-        pagePath,
-      )
+      window.history.pushState({ prideContentPage: page, prideContentPageReturn: true }, '', pagePath)
     }
-    setSuccessfulOrder(null)
-    setCheckoutOpen(false)
-    setSelectedProduct(null)
-    setReviewsOpen(false)
-    setProductsOpen(false)
-    setCategoriesOpen(false)
-    setAccountSection(null)
-    setContentPage(page)
+    showView('content', page)
     window.scrollTo({ top: 0, behavior: 'auto' })
   }
 
@@ -1225,36 +1314,18 @@ export default function UserApp({
   const navigateToProducts = (nextCategory = 'All', nextQuery = '') => {
     rememberHomeScrollPosition()
     const productsPath = createProductsPath(nextCategory, nextQuery)
-    if (!productsOpen) {
-      productsReturnCatalog.current = { query, category }
-    }
+    if (!productsOpen) productsReturnCatalog.current = { query, category }
     if (`${window.location.pathname}${window.location.search}` !== productsPath) {
       window.history.pushState(
-        {
-          prideProducts: true,
-          prideProductsReturn: true,
-          category: nextCategory,
-        },
+        { prideProducts: true, prideProductsReturn: true, category: nextCategory },
         '',
         productsPath,
       )
     }
     productsHistoryActive.current = true
-    setSuccessfulOrder(null)
-    setCheckoutOpen(false)
-    setSelectedProduct(null)
-    setReviewsOpen(false)
-    setContentPage(null)
-    setCategoriesOpen(false)
-    setAccountSection(null)
+    showView('products')
     setQuery(nextQuery)
-    setCategory(nextCategory)
-    setCategoryId('')
-    setCategoryRoutePath('')
-    setSubcategory('')
-    setSubcategoryId('')
-    setSubcategoryRoutePath('')
-    setProductsOpen(true)
+    selectCatalog({ category: nextCategory })
     window.scrollTo({ top: 0, behavior: 'auto' })
   }
 
@@ -1262,58 +1333,35 @@ export default function UserApp({
     const nextCategory = selectedCategory?.name || String(selectedCategory || '')
     if (!nextCategory) return
     rememberHomeScrollPosition()
-    const categoryRoute = selectedCategory?.id
-      ? taxonomyRoutes.categories.find((item) => String(item.id) === String(selectedCategory.id))
-      : taxonomyRoutes.categories.find((item) => item.name.trim().toLowerCase() === nextCategory.trim().toLowerCase())
+    const categoryRoute = findCategoryRoute(
+      taxonomyRoutes.categories,
+      selectedCategory?.id,
+      nextCategory,
+    )
     if (!categoryRoute) return
-    if (!productsOpen) {
-      productsReturnCatalog.current = { query, category }
-    }
+    if (!productsOpen) productsReturnCatalog.current = { query, category }
     window.history.pushState(
-      {
-        prideProducts: true,
-        prideProductsReturn: true,
-        category: nextCategory,
-      },
+      { prideProducts: true, prideProductsReturn: true, category: nextCategory },
       '',
       categoryRoute.path,
     )
     productsHistoryActive.current = true
-    setSuccessfulOrder(null)
-    setCheckoutOpen(false)
-    setSelectedProduct(null)
-    setReviewsOpen(false)
-    setContentPage(null)
-    setCategoriesOpen(false)
-    setAccountSection(null)
+    showView('products')
     setQuery('')
-    setCategory(nextCategory)
-    setCategoryId(categoryRoute.id)
-    setCategoryRoutePath(categoryRoute.path)
-    setSubcategory('')
-    setSubcategoryId('')
-    setSubcategoryRoutePath('')
-    setProductsOpen(true)
+    selectCatalog({
+      category: nextCategory,
+      categoryId: categoryRoute.id,
+      categoryRoutePath: categoryRoute.path,
+    })
     window.scrollTo({ top: 0, behavior: 'auto' })
   }
 
   const navigateToCategories = () => {
     rememberHomeScrollPosition()
     if (window.location.pathname !== '/categories') {
-      window.history.pushState(
-        { prideCategories: true, prideCategoriesReturn: true },
-        '',
-        '/categories',
-      )
+      window.history.pushState({ prideCategories: true, prideCategoriesReturn: true }, '', '/categories')
     }
-    setSuccessfulOrder(null)
-    setCheckoutOpen(false)
-    setSelectedProduct(null)
-    setReviewsOpen(false)
-    setProductsOpen(false)
-    setContentPage(null)
-    setAccountSection(null)
-    setCategoriesOpen(true)
+    showView('categories')
     window.scrollTo({ top: 0, behavior: 'auto' })
   }
 
@@ -1340,61 +1388,58 @@ export default function UserApp({
     navigateHome()
   }
 
-  const handleProductsCategory = (nextCategory, selectedCategoryRecord) => {
-    const categoryName = typeof nextCategory === 'object' ? nextCategory.name : nextCategory
-    const categoryRoute = categoryName === 'All'
-      ? null
-      : selectedCategoryRecord?.id || (typeof nextCategory === 'object' && nextCategory.id)
-        ? taxonomyRoutes.categories.find((item) => String(item.id) === String(selectedCategoryRecord?.id || nextCategory.id))
-        : taxonomyRoutes.categories.find((item) => item.name.trim().toLowerCase() === String(categoryName).trim().toLowerCase())
+  const handleProductsCategory = (nextCategory, categoryRecord) => {
+    const isObject = typeof nextCategory === 'object'
+    const categoryName = isObject ? nextCategory.name : nextCategory
+    const categoryRecordId = categoryRecord?.id || (isObject && nextCategory.id)
+    const categoryRoute =
+      categoryName === 'All'
+        ? null
+        : findCategoryRoute(taxonomyRoutes.categories, categoryRecordId, categoryName)
     if (categoryName !== 'All' && !categoryRoute) return
-    const nextPath = categoryRoute?.path || createProductsPath('All', query)
-    const nextUrl = new URL(nextPath, window.location.origin)
+    const nextUrl = new URL(
+      categoryRoute?.path || createProductsPath('All', query),
+      window.location.origin,
+    )
     if (query.trim()) nextUrl.searchParams.set('query', query.trim())
-    setSubcategory('')
-    setSubcategoryRoutePath('')
     window.history.replaceState(
-      {
-        ...window.history.state,
-        prideProducts: true,
-        category: categoryName,
-      },
+      { ...window.history.state, prideProducts: true, category: categoryName },
       '',
       `${nextUrl.pathname}${nextUrl.search}`,
     )
-    setCategory(categoryName)
-    setCategoryId(categoryRoute?.id || '')
-    setCategoryRoutePath(categoryRoute?.path || '')
-    setSubcategoryId('')
-    requestAnimationFrame(() =>
-      document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' }),
-    )
+    selectCatalog({
+      category: categoryName,
+      categoryId: categoryRoute?.id || '',
+      categoryRoutePath: categoryRoute?.path || '',
+    })
+    scrollToCatalogAfterPaint()
   }
 
   const handleProductsSubcategory = (categoryName, nextSubcategory, categoryRecord, subcategoryRecord) => {
-    const selectedCategoryRoute = categoryRecord?.id
-      ? taxonomyRoutes.categories.find((item) => String(item.id) === String(categoryRecord.id))
-      : taxonomyRoutes.categories.find((item) => item.name.trim().toLowerCase() === String(categoryName).trim().toLowerCase())
-    const selectedSubcategoryRoute = subcategoryRecord?.id
+    const categoryRoute = findCategoryRoute(taxonomyRoutes.categories, categoryRecord?.id, categoryName)
+    const subcategoryRoute = subcategoryRecord?.id
       ? taxonomyRoutes.subcategories.find((item) => String(item.id) === String(subcategoryRecord.id))
-      : taxonomyRoutes.subcategories.find((item) =>
-          String(item.categoryId) === String(selectedCategoryRoute?.id) &&
-          item.name.trim().toLowerCase() === String(nextSubcategory).trim().toLowerCase(),
+      : taxonomyRoutes.subcategories.find(
+          (item) =>
+            String(item.categoryId) === String(categoryRoute?.id) &&
+            sameText(item.name, nextSubcategory),
         )
-    if (!selectedCategoryRoute || !selectedSubcategoryRoute) return
-    const nextUrl = new URL(selectedSubcategoryRoute.path, window.location.origin)
+    if (!categoryRoute || !subcategoryRoute) return
+    const nextUrl = new URL(subcategoryRoute.path, window.location.origin)
     if (query.trim()) nextUrl.searchParams.set('query', query.trim())
     window.history.replaceState(
       { ...window.history.state, prideProducts: true, category: categoryName, subcategory: nextSubcategory },
       '',
       `${nextUrl.pathname}${nextUrl.search}`,
     )
-    setCategory(categoryName)
-    setCategoryId(selectedCategoryRoute.id)
-    setCategoryRoutePath(selectedCategoryRoute.path)
-    setSubcategory(nextSubcategory)
-    setSubcategoryId(selectedSubcategoryRoute.id)
-    setSubcategoryRoutePath(selectedSubcategoryRoute.path)
+    selectCatalog({
+      category: categoryName,
+      categoryId: categoryRoute.id,
+      categoryRoutePath: categoryRoute.path,
+      subcategory: nextSubcategory,
+      subcategoryId: subcategoryRoute.id,
+      subcategoryRoutePath: subcategoryRoute.path,
+    })
   }
 
   const handleProductsSearch = (nextQuery) => {
@@ -1407,9 +1452,7 @@ export default function UserApp({
       '',
       `${nextUrl.pathname}${nextUrl.search}`,
     )
-    requestAnimationFrame(() =>
-      document.getElementById('catalog')?.scrollIntoView({ behavior: 'smooth' }),
-    )
+    scrollToCatalogAfterPaint()
   }
 
   const handleSearchSubmit = (nextQuery) => {
@@ -1417,19 +1460,11 @@ export default function UserApp({
       setCategory('All')
       setQuery(nextQuery)
       window.history.replaceState(
-        {
-          ...window.history.state,
-          prideProducts: true,
-          category: 'All',
-        },
+        { ...window.history.state, prideProducts: true, category: 'All' },
         '',
         createProductsPath('All', nextQuery),
       )
-      requestAnimationFrame(() =>
-        document
-          .getElementById('catalog')
-          ?.scrollIntoView({ behavior: 'smooth' }),
-      )
+      scrollToCatalogAfterPaint()
       return
     }
     if (window.location.pathname.startsWith('/product-category/')) {
@@ -1438,6 +1473,9 @@ export default function UserApp({
     }
     navigateToProducts('All', nextQuery)
   }
+
+  const addToWishlist = (productId) =>
+    setLikedIds((current) => (current.includes(productId) ? current : [...current, productId]))
 
   const handleLike = (productId) => {
     if (!user) {
@@ -1454,52 +1492,13 @@ export default function UserApp({
     )
   }
 
-  const liveSelectedProduct = useMemo(
-    () =>
-      selectedProduct
-        ? products.find(
-            (product) => String(product.id) === String(selectedProduct.id),
-          ) || selectedProduct
-        : null,
-    [products, selectedProduct],
-  )
-  const relatedProducts = useMemo(() => {
-    if (!liveSelectedProduct) return []
-    const sameCategory = products.filter(
-      (product) =>
-        product.id !== liveSelectedProduct.id &&
-        product.category === liveSelectedProduct.category,
-    )
-    const otherRelevant = products
-      .filter(
-        (product) =>
-          product.id !== liveSelectedProduct.id &&
-          product.category !== liveSelectedProduct.category,
-      )
-      .sort(
-        (a, b) =>
-          Number(b.featured) - Number(a.featured) || b.rating - a.rating,
-      )
-    return [...sameCategory, ...otherRelevant].slice(0, 4)
-  }, [products, liveSelectedProduct])
-  const selectedProductReviews = useMemo(
-    () =>
-      liveSelectedProduct
-        ? reviews.filter(
-            (review) => String(review.productId) === String(liveSelectedProduct.id),
-          )
-        : [],
-    [reviews, liveSelectedProduct],
-  )
-
   const handleAdd = (product, quantity = 1) => {
     if (productHasVariants(product) && !product.selectedVariantId) {
       navigateToProduct(product)
       notify(`Select a variant for ${product.name} before adding it to your cart`)
       return
     }
-    const added = cart.add(product, quantity)
-    if (!added) {
+    if (!cart.add(product, quantity)) {
       notify(`${product.name} is currently out of stock`)
       return
     }
@@ -1513,12 +1512,12 @@ export default function UserApp({
   const navigateToProduct = (product) => {
     rememberCurrentRouteScroll()
     rememberHomeScrollPosition()
-    if (!productHistoryActive.current)
-      productReturnSection.current = accountSection
+    if (!productHistoryActive.current) productReturnSection.current = accountSection
     productHistoryActive.current = true
     const productPath = getProductPath(product)
-    if (window.location.pathname !== productPath)
+    if (window.location.pathname !== productPath) {
       window.history.pushState({ prideProduct: product.id }, '', productPath)
+    }
     setSelectedProduct(product)
     setReviewsOpen(false)
     setCategoriesOpen(false)
@@ -1527,10 +1526,8 @@ export default function UserApp({
   }
 
   const closeProductDetails = () => {
-    if (
-      window.location.pathname.startsWith('/product/')
-    ) {
-      if (!window.history.state?.prideProduct && window.location.pathname.startsWith('/product/')) {
+    if (window.location.pathname.startsWith('/product/')) {
+      if (!window.history.state?.prideProduct) {
         navigateHome()
         return
       }
@@ -1542,22 +1539,16 @@ export default function UserApp({
 
   const navigateToReviews = () => {
     if (!liveSelectedProduct) return
-    const productPath = getProductPath(liveSelectedProduct)
-    const reviewsPath = `${productPath}/reviews`
-    if (window.location.pathname !== reviewsPath)
-      window.history.pushState(
-        { prideProductReviews: liveSelectedProduct.id },
-        '',
-        reviewsPath,
-      )
+    const reviewsPath = `${getProductPath(liveSelectedProduct)}/reviews`
+    if (window.location.pathname !== reviewsPath) {
+      window.history.pushState({ prideProductReviews: liveSelectedProduct.id }, '', reviewsPath)
+    }
     setReviewsOpen(true)
     window.scrollTo({ top: 0, behavior: 'auto' })
   }
 
   const closeReviews = () => {
-    if (
-      window.location.pathname.endsWith('/reviews')
-    ) {
+    if (window.location.pathname.endsWith('/reviews')) {
       if (window.history.state?.prideProductReviews) {
         window.history.back()
       } else if (liveSelectedProduct) {
@@ -1573,20 +1564,13 @@ export default function UserApp({
     setReviewsOpen(false)
   }
 
-  const navigateToProtectedPath = (
-    path,
-    { replace = false, authenticated = false } = {},
-  ) => {
+  const navigateToProtectedPath = (path, { replace = false, authenticated = false } = {}) => {
     const route = getProtectedRoute(path)
     if (!route) return false
     if (!authenticated && (authStatus !== 'authenticated' || !user)) {
       rememberIntendedRoute(route.path)
       if (getProtectedRoute(window.location.pathname)) {
-        window.history.replaceState(
-          { prideProtectedRedirect: route.path },
-          '',
-          '/',
-        )
+        window.history.replaceState({ prideProtectedRedirect: route.path }, '', '/')
       }
       setAuthOpen(true)
       return false
@@ -1595,36 +1579,14 @@ export default function UserApp({
     rememberCurrentRouteScroll()
     rememberHomeScrollPosition()
     sessionStorage.removeItem(INTENDED_ROUTE_SESSION_KEY)
-    const historyMethod = replace ? 'replaceState' : 'pushState'
     if (window.location.pathname !== route.path) {
-      window.history[historyMethod](
+      window.history[replace ? 'replaceState' : 'pushState'](
         { prideProtectedRoute: route.path, prideProtectedReturn: !replace },
         '',
         route.path,
       )
     }
-    setSuccessfulOrder(null)
-    setSelectedProduct(null)
-    setReviewsOpen(false)
-    setProductsOpen(false)
-    setCategoriesOpen(false)
-    setContentPage(null)
-    if (route.page === 'order-success') {
-      const savedOrder = getSessionItems(ORDER_SUCCESS_SESSION_KEY, null)
-      orderSuccessHistoryActive.current = Boolean(savedOrder)
-      setSuccessfulOrder(savedOrder)
-      setCheckoutOpen(false)
-      setAccountSection(savedOrder ? null : 'orders')
-    } else if (route.page === 'checkout') {
-      checkoutHistoryActive.current = true
-      setCheckoutOpen(true)
-      setAccountSection(null)
-    } else {
-      checkoutHistoryActive.current = false
-      setCheckoutOpen(false)
-      setOrderToViewId(null)
-      setAccountSection(route.section)
-    }
+    showProtectedRoute(route)
     window.scrollTo({ top: 0, behavior: 'auto' })
     return true
   }
@@ -1637,10 +1599,7 @@ export default function UserApp({
   }
 
   const closeCheckout = () => {
-    if (
-      window.location.pathname === CHECKOUT_PATH &&
-      window.history.state?.prideProtectedReturn
-    ) {
+    if (window.location.pathname === CHECKOUT_PATH && window.history.state?.prideProtectedReturn) {
       window.history.back()
       return
     }
@@ -1694,41 +1653,22 @@ export default function UserApp({
   }
 
   const handleAuthSuccess = (authenticatedUser, mode) => {
-    const session = transitionAccountSession(
-      activeUserUid,
-      authenticatedUser.uid,
-    )
-    if (session.shouldClearPreviousUser) {
-      clearAuthenticatedState()
-      activeUserUid.current = authenticatedUser.uid
-    }
-    if (session.userChanged) {
-      setAccountReady(false)
-      setAccountError('')
-    }
-    setUser(authenticatedUser)
-    setAuthStatus('authenticated')
-    onCustomerAuthenticatedRef.current?.(authenticatedUser)
+    startUserSession(authenticatedUser)
+    const firstName = authenticatedUser.name.split(' ')[0]
+    const verificationSent = authenticatedUser.verificationEmailSent
     notify(
       mode === 'signup'
-        ? authenticatedUser.verificationEmailSent
-          ? `Welcome to Pride, ${authenticatedUser.name.split(' ')[0]}! Check your email to verify your account.`
-          : `Welcome to Pride, ${authenticatedUser.name.split(' ')[0]}!`
-        : authenticatedUser.verificationEmailSent
-          ? `Welcome back, ${authenticatedUser.name.split(' ')[0]}! Verify your email to enable mobile login.`
-          : `Welcome back, ${authenticatedUser.name.split(' ')[0]}!`,
+        ? verificationSent
+          ? `Welcome to Pride, ${firstName}! Check your email to verify your account.`
+          : `Welcome to Pride, ${firstName}!`
+        : verificationSent
+          ? `Welcome back, ${firstName}! Verify your email to enable mobile login.`
+          : `Welcome back, ${firstName}!`,
     )
-    const intendedRoute = getProtectedRoute(
-      sessionStorage.getItem(INTENDED_ROUTE_SESSION_KEY),
-    )
+    const wishlistProductId = pendingWishlistRequest?.productId
+    const intendedRoute = getProtectedRoute(sessionStorage.getItem(INTENDED_ROUTE_SESSION_KEY))
     if (intendedRoute) {
-      if (pendingWishlistRequest?.productId != null) {
-        setLikedIds((current) =>
-          current.includes(pendingWishlistRequest.productId)
-            ? current
-            : [...current, pendingWishlistRequest.productId],
-        )
-      }
+      if (wishlistProductId != null) addToWishlist(wishlistProductId)
       setPendingCheckout(false)
       setPendingCart(false)
       setPendingWishlistRequest(null)
@@ -1744,13 +1684,7 @@ export default function UserApp({
       navigateToProtectedPath('/cart', { authenticated: true })
     }
     if (pendingWishlistRequest) {
-      if (pendingWishlistRequest.productId != null) {
-        setLikedIds((current) =>
-          current.includes(pendingWishlistRequest.productId)
-            ? current
-            : [...current, pendingWishlistRequest.productId],
-        )
-      }
+      if (wishlistProductId != null) addToWishlist(wishlistProductId)
       setPendingWishlistRequest(null)
       navigateToProtectedPath('/wishlist', { authenticated: true })
     }
@@ -1759,9 +1693,8 @@ export default function UserApp({
   const handleUpdateUser = async (updatedUser) => {
     try {
       const savedUser = await saveUserProfile(updatedUser)
-      const nextUser = savedUser
-      setUser(nextUser)
-      onCustomerAuthenticatedRef.current?.(nextUser)
+      setUser(savedUser)
+      onCustomerAuthenticatedRef.current?.(savedUser)
       notify(
         savedUser.emailChangePending
           ? 'Profile updated. Verify the new email address before it changes.'
@@ -1787,41 +1720,24 @@ export default function UserApp({
     setSavedAddresses(nextAccount.addresses)
 
     if (!uid) return nextAccount.addresses
-    const save = accountSaveQueue.current
-      .catch(() => undefined)
-      .then(() => saveUserAccount(uid, nextAccount))
-    accountSaveQueue.current = save
-    void save
+    const isLatestSave = () =>
+      revision === accountSaveRevision.current && activeUserUid.current === uid
+    void enqueueAccountSave(uid, nextAccount)
       .then(() => {
-        if (
-          revision === accountSaveRevision.current &&
-          activeUserUid.current === uid
-        ) notify(successMessage)
+        if (isLatestSave()) notify(successMessage)
       })
       .catch((error) => {
-        if (
-          revision === accountSaveRevision.current &&
-          activeUserUid.current === uid
-        ) {
-          pendingAccountSnapshot.current = ''
-          const rollbackAccount = remoteAccountRef.current
-          accountStateRef.current = rollbackAccount
-          accountSnapshot.current = JSON.stringify(rollbackAccount)
-          setLikedIds(rollbackAccount.wishlistIds)
-          setSavedAddresses(rollbackAccount.addresses)
-          setSavedPayments(rollbackAccount.paymentMethods)
-          hydrateCart(rollbackAccount)
-          notify(error.message || 'Unable to save the address.')
-        }
+        if (!isLatestSave()) return
+        rollbackAccountState()
+        notify(error.message || 'Unable to save the address.')
       })
     return nextAccount.addresses
   }
 
   const handleSaveAddress = (address) => {
-    const normalizedAddress = normalizeAddress(address)
     const result = upsertSavedAddress(
       accountStateRef.current.addresses,
-      normalizedAddress,
+      normalizeAddress(address),
       globalThis.crypto?.randomUUID?.() || `address-${Date.now()}`,
     )
     persistAddresses(
@@ -1831,26 +1747,23 @@ export default function UserApp({
     return result.savedAddress
   }
 
+  const hasSavedAddress = (addressId) =>
+    accountStateRef.current.addresses.some((item) => String(item.id) === String(addressId))
+
   const handleDeleteAddress = (addressId) => {
-    const currentAddresses = accountStateRef.current.addresses
-    if (!currentAddresses.some((item) => String(item.id) === String(addressId))) return
+    if (!hasSavedAddress(addressId)) return
     persistAddresses(
-      removeSavedAddress(currentAddresses, addressId),
+      removeSavedAddress(accountStateRef.current.addresses, addressId),
       'Address deleted',
     )
   }
 
   const handleDefaultAddress = (addressId) => {
-    const currentAddresses = accountStateRef.current.addresses
-    if (!currentAddresses.some((item) => String(item.id) === String(addressId))) return
+    if (!hasSavedAddress(addressId)) return
     persistAddresses(
-      setDefaultSavedAddress(currentAddresses, addressId),
+      setDefaultSavedAddress(accountStateRef.current.addresses, addressId),
       'Default delivery address updated',
     )
-  }
-
-  const persistPayments = (nextPayments) => {
-    setSavedPayments(nextPayments)
   }
 
   const handleSavePayment = (payment) => {
@@ -1858,51 +1771,39 @@ export default function UserApp({
     let next = exists
       ? savedPayments.map((item) => (item.id === payment.id ? payment : item))
       : [...savedPayments, { ...payment, id: `payment-${Date.now()}` }]
-    const savedPayment =
-      next.find((item) => item.id === payment.id) || next[next.length - 1]
-    if (savedPayment.isDefault || next.length === 1)
-      next = next.map((item) => ({
-        ...item,
-        isDefault: item.id === savedPayment.id,
-      }))
-    persistPayments(next)
+    const savedPayment = next.find((item) => item.id === payment.id) || next[next.length - 1]
+    if (savedPayment.isDefault || next.length === 1) {
+      next = next.map((item) => ({ ...item, isDefault: item.id === savedPayment.id }))
+    }
+    setSavedPayments(next)
     notify(exists ? 'Payment method updated' : 'Payment method saved securely')
   }
 
   const handleDeletePayment = (paymentId) => {
-    const filtered = savedPayments.filter((item) => item.id !== paymentId)
-    if (filtered.length && !filtered.some((item) => item.isDefault))
-      filtered[0] = { ...filtered[0], isDefault: true }
-    persistPayments(filtered)
+    const remaining = savedPayments.filter((item) => item.id !== paymentId)
+    if (remaining.length && !remaining.some((item) => item.isDefault)) {
+      remaining[0] = { ...remaining[0], isDefault: true }
+    }
+    setSavedPayments(remaining)
     notify('Payment method deleted')
   }
 
   const handleDefaultPayment = (paymentId) => {
-    persistPayments(
-      savedPayments.map((item) => ({
-        ...item,
-        isDefault: item.id === paymentId,
-      })),
-    )
+    setSavedPayments(savedPayments.map((item) => ({ ...item, isDefault: item.id === paymentId })))
     notify('Default payment method updated')
   }
 
   const handleLogout = async () => {
-    if (
-      getProtectedRoute(window.location.pathname)
-    ) {
-      window.history.replaceState(
-        null,
-        '',
-        '/',
-      )
+    if (getProtectedRoute(window.location.pathname)) {
+      window.history.replaceState(null, '', '/')
     }
     try {
       clearTimeout(accountSaveTimer.current)
       if (user?.uid && accountHydrated.current) {
+        // Best-effort final save, capped so logout is never blocked.
         await Promise.race([
           saveUserAccount(user.uid, accountStateRef.current).catch(() => undefined),
-          new Promise((resolve) => window.setTimeout(resolve, 800)),
+          new Promise((resolve) => window.setTimeout(resolve, LOGOUT_SAVE_TIMEOUT_MS)),
         ])
       }
       await signOutUser()
@@ -1926,9 +1827,7 @@ export default function UserApp({
   }
 
   const navigateToCart = () => {
-    if (!user) {
-      setPendingCart(true)
-    }
+    if (!user) setPendingCart(true)
     navigateToProtectedPath('/cart')
   }
 
@@ -1936,60 +1835,54 @@ export default function UserApp({
     const target = (cartPersistenceRef.current.cartItems || []).find(
       (item) => variantCartKey(item.productId, item.variantId) === itemKey,
     )
-    if (!target) return
-    cart.remove(itemKey)
+    if (target) cart.remove(itemKey)
+  }
+
+  const isBuyNowCheckout = checkoutSelection?.mode === 'buy-now'
+
+  const updateBuyNowItems = (transformItems) => {
+    setCheckoutSelection((current) => {
+      if (!current?.items) return current
+      const nextItems = transformItems(current.items)
+      if (!nextItems.length) {
+        closeCheckout()
+        return null
+      }
+      const nextSelection = { ...current, items: nextItems }
+      writeCheckoutSelection(user?.uid, nextSelection)
+      return nextSelection
+    })
   }
 
   const handleCheckoutUpdateQuantity = (itemKey, delta) => {
-    if (checkoutSelection?.mode === 'buy-now') {
-      setCheckoutSelection((current) => {
-        if (!current?.items) return current
-        const nextItems = current.items
-          .map((item) => {
-            const key = variantCartKey(item.productId, item.variantId)
-            if (key !== itemKey) return item
-            const nextQty = item.quantity + delta
-            return nextQty > 0 ? { ...item, quantity: nextQty } : item
-          })
-          .filter((item) => item.quantity > 0)
-        if (!nextItems.length) {
-          closeCheckout()
-          return null
-        }
-        const nextSelection = { ...current, items: nextItems }
-        writeCheckoutSelection(user?.uid, nextSelection)
-        return nextSelection
-      })
-    } else {
+    if (!isBuyNowCheckout) {
       cart.changeQuantity(itemKey, delta)
+      return
     }
+    updateBuyNowItems((items) =>
+      items
+        .map((item) => {
+          if (variantCartKey(item.productId, item.variantId) !== itemKey) return item
+          const nextQuantity = item.quantity + delta
+          return nextQuantity > 0 ? { ...item, quantity: nextQuantity } : item
+        })
+        .filter((item) => item.quantity > 0),
+    )
   }
 
   const handleCheckoutRemoveItem = (itemKey) => {
-    if (checkoutSelection?.mode === 'buy-now') {
-      setCheckoutSelection((current) => {
-        if (!current?.items) return current
-        const nextItems = current.items.filter(
-          (item) => variantCartKey(item.productId, item.variantId) !== itemKey,
-        )
-        if (!nextItems.length) {
-          closeCheckout()
-          return null
-        }
-        const nextSelection = { ...current, items: nextItems }
-        writeCheckoutSelection(user?.uid, nextSelection)
-        return nextSelection
-      })
-    } else {
+    if (!isBuyNowCheckout) {
       cart.remove(itemKey)
+      return
     }
+    updateBuyNowItems((items) =>
+      items.filter((item) => variantCartKey(item.productId, item.variantId) !== itemKey),
+    )
   }
 
   const handleOpenPolicy = (policyKey) => {
     const path = CONTENT_PAGE_PATHS[policyKey]
-    if (path) {
-      window.open(path, '_blank')
-    }
+    if (path) window.open(path, '_blank')
   }
 
   const handleAccountSectionChange = (nextSection) => {
@@ -2000,10 +1893,7 @@ export default function UserApp({
 
   const closeAccountPanel = () => {
     setOrderToViewId(null)
-    if (
-      getProtectedRoute(window.location.pathname) &&
-      window.history.state?.prideProtectedReturn
-    ) {
+    if (getProtectedRoute(window.location.pathname) && window.history.state?.prideProtectedReturn) {
       window.history.back()
       return
     }
@@ -2024,16 +1914,12 @@ export default function UserApp({
     handleCheckout({ ...checkoutOptions, selection: null })
   }
 
-  const handleCheckout = ({
-    couponCode = '',
-    skipCartValidation = false,
-    selection = null,
-  } = {}) => {
+  const handleCheckout = ({ couponCode = '', skipCartValidation = false, selection = null } = {}) => {
     const normalizedSelection = normalizeCheckoutSelection(selection)
     const checkoutItems = normalizedSelection
       ? resolveCheckoutSelection(normalizedSelection, products)
       : cart.items
-    const checkoutHasUnavailableItems = checkoutItems.some(
+    const hasUnavailableItems = checkoutItems.some(
       ({ product, quantity }) =>
         !hasValidPrice(product.price) ||
         Number(product.stock) <= 0 ||
@@ -2042,7 +1928,7 @@ export default function UserApp({
     setCheckoutCouponCode(couponCode)
     if (
       !checkoutItems.length ||
-      checkoutHasUnavailableItems ||
+      hasUnavailableItems ||
       (!skipCartValidation && cart.issues.removedProductCount > 0)
     ) {
       notify('Review unavailable or updated cart items before checkout')
@@ -2059,6 +1945,7 @@ export default function UserApp({
     notify('Please login or sign up to continue to checkout')
   }
 
+  // Ensures unsaved cart/account edits reach the server before payment starts.
   const flushPendingAccountChanges = async () => {
     if (!user?.uid) return
     clearTimeout(accountSaveTimer.current)
@@ -2067,60 +1954,50 @@ export default function UserApp({
       return
     }
     const account = accountStateRef.current
-    const uid = user.uid
-    const save = accountSaveQueue.current
-      .catch(() => undefined)
-      .then(() => saveUserAccount(uid, account))
-    accountSaveQueue.current = save
-    await save
+    await enqueueAccountSave(user.uid, account)
     if (pendingAccountSnapshot.current === JSON.stringify(account)) {
       pendingAccountSnapshot.current = ''
     }
   }
 
+  const buildCashfreeOrder = (checkoutDetails, placedMoment) => ({
+    clientRequestId: checkoutDetails.requestId,
+    checkoutMode: isBuyNowCheckout ? 'buy-now' : 'cart',
+    expectedTotalPaise: checkoutDetails.expectedTotalPaise,
+    customer: user?.name || 'Pride customer',
+    email: user?.email || '',
+    date: placedMoment.date,
+    total: formatCurrency(checkoutDetails.total ?? cart.subtotal),
+    discount: checkoutDetails.discount || 0,
+    deliveryCharges: checkoutDetails.shipping || 0,
+    taxAmount: checkoutDetails.tax || 0,
+    couponCode: checkoutDetails.couponCode || '',
+    itemsCount: activeCheckoutItems.reduce((sum, item) => sum + item.quantity, 0),
+    status: 'Pending',
+    orderTime: placedMoment.time,
+    deliveryDate: checkoutDetails.delivery?.estimatedDate || 'Being scheduled',
+    deliveryOption: checkoutDetails.delivery?.name || 'Standard delivery',
+    paymentStatus: 'Pending',
+    paymentDate: null,
+    shippingAddress: checkoutDetails.address || null,
+    billingAddress: checkoutDetails.billingAddress || checkoutDetails.address || null,
+    gstProfile: checkoutDetails.gstProfile || null,
+    deliveryId: checkoutDetails.delivery?.id || 'standard',
+    paymentMethod: 'Cashfree',
+    paymentEnvironment: 'Cashfree Production',
+    items: activeCheckoutItems.map(checkoutItemRequest),
+  })
+
   const handlePlaceOrder = async (checkoutDetails = {}, retryOrder = null) => {
     await loadCashfreeScript()
-    const placedMoment = createOrderMoment()
     const order = retryOrder
       ? {
-        ...retryOrder,
-        clientRequestId: retryOrder.clientRequestId,
-        expectedTotalPaise: Number(retryOrder.totalPaise),
-        paymentMethod: 'Cashfree',
-      }
-      : {
-      clientRequestId: checkoutDetails.requestId,
-      checkoutMode:
-        checkoutSelection?.mode === 'buy-now' ? 'buy-now' : 'cart',
-      expectedTotalPaise: checkoutDetails.expectedTotalPaise,
-      customer: user?.name || 'Pride customer',
-      email: user?.email || '',
-      date: placedMoment.date,
-      total: formatCurrency(checkoutDetails.total ?? cart.subtotal),
-      discount: checkoutDetails.discount || 0,
-      deliveryCharges: checkoutDetails.shipping || 0,
-      taxAmount: checkoutDetails.tax || 0,
-      couponCode: checkoutDetails.couponCode || '',
-      itemsCount: activeCheckoutItems.reduce(
-        (sum, item) => sum + item.quantity,
-        0,
-      ),
-      status: 'Pending',
-      orderTime: placedMoment.time,
-      deliveryDate:
-        checkoutDetails.delivery?.estimatedDate || 'Being scheduled',
-      deliveryOption: checkoutDetails.delivery?.name || 'Standard delivery',
-      paymentStatus: 'Pending',
-      paymentDate: null,
-      shippingAddress: checkoutDetails.address || null,
-      billingAddress:
-        checkoutDetails.billingAddress || checkoutDetails.address || null,
-      gstProfile: checkoutDetails.gstProfile || null,
-      deliveryId: checkoutDetails.delivery?.id || 'standard',
-      paymentMethod: 'Cashfree',
-      paymentEnvironment: 'Cashfree Production',
-      items: activeCheckoutItems.map(checkoutItemRequest),
-      }
+          ...retryOrder,
+          expectedTotalPaise: Number(retryOrder.totalPaise),
+          paymentMethod: 'Cashfree',
+        }
+      : buildCashfreeOrder(checkoutDetails, createOrderMoment())
+
     const paymentAttempt = await runCashfreeCheckout({
       order,
       createOrder: async (pendingOrder) =>
@@ -2134,43 +2011,40 @@ export default function UserApp({
       },
       verifyPayment: verifyCustomerCashfreePayment,
       onOrderCreated: (pendingOrder) => {
-        localStorage.setItem(PENDING_CASHFREE_ORDER_STORAGE_KEY, JSON.stringify({
-          uid: user?.uid || '',
-          orderId: pendingOrder.id,
-        }))
+        localStorage.setItem(
+          PENDING_CASHFREE_ORDER_STORAGE_KEY,
+          JSON.stringify({ uid: user?.uid || '', orderId: pendingOrder.id }),
+        )
       },
     })
+
     const savedOrder = paymentAttempt.order
-    if (String(savedOrder.status || '').toLowerCase() !== 'pending') {
-      localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
-    }
+    if (!isPendingStatus(savedOrder)) clearPendingCashfreeOrder()
     finalizePaidOrderLocally(savedOrder)
     setOrders((current) =>
       current.some((item) => item.id === savedOrder.id)
-        ? current.map((item) => item.id === savedOrder.id ? savedOrder : item)
+        ? current.map((item) => (item.id === savedOrder.id ? savedOrder : item))
         : [savedOrder, ...current],
     )
+
     if (paymentAttempt.outcome === 'pending') {
-      const message = 'We could not confirm the payment yet. Please check its status before trying again.'
       return {
         ...savedOrder,
         keepCheckoutOpen: true,
-        message,
+        message: PAYMENT_PENDING_MESSAGE,
         notice: {
           tone: 'blue',
           heading: 'Payment verification in progress',
-          description: message,
+          description: PAYMENT_PENDING_MESSAGE,
         },
       }
     }
+
     if (paymentAttempt.outcome === 'failed') {
       const safelyCancelled =
         String(savedOrder.status || '').toLowerCase() === 'cancelled' &&
         savedOrder.inventoryState === 'released'
-      const message = safelyCancelled
-        ? "You can try again whenever you're ready."
-        : 'We are still checking the payment status. Please wait before trying again.'
-
+      const message = safelyCancelled ? PAYMENT_RETRY_MESSAGE : PAYMENT_CHECKING_MESSAGE
       return {
         ...savedOrder,
         keepCheckoutOpen: true,
@@ -2178,25 +2052,22 @@ export default function UserApp({
         message,
         notice: safelyCancelled
           ? {
-            tone: 'amber',
-            heading: 'Payment not completed',
-            description: "You can try again whenever you're ready.",
-            retrySafe: true,
-          }
+              tone: 'amber',
+              heading: 'Payment not completed',
+              description: PAYMENT_RETRY_MESSAGE,
+              retrySafe: true,
+            }
           : {
-            tone: 'blue',
-            heading: 'Payment verification in progress',
-            description: message,
-          },
+              tone: 'blue',
+              heading: 'Payment verification in progress',
+              description: message,
+            },
       }
     }
-    sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
+
+    storeSuccessfulOrder(savedOrder)
     orderSuccessHistoryActive.current = true
-    window.history.replaceState(
-      { prideOrderSuccess: savedOrder.id },
-      '',
-      '/order-success',
-    )
+    window.history.replaceState({ prideOrderSuccess: savedOrder.id }, '', '/order-success')
     setSuccessfulOrder(savedOrder)
     setCheckoutOpen(false)
     setCheckoutSelection(null)
@@ -2216,26 +2087,22 @@ export default function UserApp({
 
   const handleCancelUserOrder = async (orderId) => {
     const order = orders.find((item) => item.id === orderId)
-    if (!order || !['Pending', 'Confirmed', 'Processing'].includes(order.status)) {
+    if (!order || !CANCELLABLE_ORDER_STATUSES.includes(order.status)) {
       notify('This order can no longer be cancelled')
       return false
     }
     try {
       const savedOrder = await onCancelOrder?.(orderId)
       if (savedOrder) {
-        setOrders((current) =>
-          current.map((item) => (item.id === orderId ? savedOrder : item)),
-        )
+        setOrders((current) => current.map((item) => (item.id === orderId ? savedOrder : item)))
       }
       try {
         const remembered = JSON.parse(
           localStorage.getItem(PENDING_CASHFREE_ORDER_STORAGE_KEY) || 'null',
         )
-        if (remembered?.orderId === orderId) {
-          localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
-        }
+        if (remembered?.orderId === orderId) clearPendingCashfreeOrder()
       } catch {
-        localStorage.removeItem(PENDING_CASHFREE_ORDER_STORAGE_KEY)
+        clearPendingCashfreeOrder()
       }
       notify(`Order ${getOrderDisplayId(savedOrder || order)} cancelled successfully`)
       return true
@@ -2245,20 +2112,21 @@ export default function UserApp({
     }
   }
 
+  const syncSuccessfulOrder = (order) => {
+    setSuccessfulOrder(order)
+    setOrders((current) => current.map((item) => (item.id === order.id ? order : item)))
+    storeSuccessfulOrder(order)
+  }
+
   const handleVerifyCashfreeOrder = async () => {
     if (!successfulOrder?.id) return
     try {
-      const result = await verifyCustomerCashfreePayment(successfulOrder.id)
-      const verifiedOrder = result.order
+      const { order: verifiedOrder } = await verifyCustomerCashfreePayment(successfulOrder.id)
       if (!verifiedOrder) return
       finalizePaidOrderLocally(verifiedOrder)
-      setSuccessfulOrder(verifiedOrder)
-      setOrders((current) => current.map((order) =>
-        order.id === verifiedOrder.id ? verifiedOrder : order,
-      ))
-      sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(verifiedOrder))
-    } catch (error) {
-      notify('We could not verify the payment status. Please try again shortly.')
+      syncSuccessfulOrder(verifiedOrder)
+    } catch {
+      notify(PAYMENT_UNVERIFIED_MESSAGE)
     }
   }
 
@@ -2268,30 +2136,25 @@ export default function UserApp({
     try {
       const verification = await verifyCustomerCashfreePayment(successfulOrder.id)
       const latestOrder = verification.order || successfulOrder
-      setSuccessfulOrder(latestOrder)
-      setOrders((current) => current.map((order) =>
-        order.id === latestOrder.id ? latestOrder : order,
-      ))
-      sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
+      syncSuccessfulOrder(latestOrder)
       if (getCashfreePaymentOutcome(latestOrder) !== 'failed') {
         notify('This payment is not ready to retry. Check its status again shortly.')
         return
       }
       await handlePlaceOrder({}, latestOrder)
-    } catch (error) {
+    } catch {
+      // The retry may have failed after the payment went through, so re-check before reporting.
       try {
         const verification = await verifyCustomerCashfreePayment(successfulOrder.id)
         const latestOrder = verification.order || successfulOrder
-        setSuccessfulOrder(latestOrder)
-        setOrders((current) => current.map((order) =>
-          order.id === latestOrder.id ? latestOrder : order,
-        ))
-        sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
-        notify(getCashfreePaymentOutcome(latestOrder) === 'paid'
-          ? 'Payment verified successfully. Your order is confirmed.'
-          : 'We could not verify the payment status. Please try again shortly.')
+        syncSuccessfulOrder(latestOrder)
+        notify(
+          getCashfreePaymentOutcome(latestOrder) === 'paid'
+            ? 'Payment verified successfully. Your order is confirmed.'
+            : PAYMENT_UNVERIFIED_MESSAGE,
+        )
       } catch {
-        notify('We could not verify the payment status. Please try again shortly.')
+        notify(PAYMENT_UNVERIFIED_MESSAGE)
       }
     } finally {
       setCashfreeRetrying(false)
@@ -2302,9 +2165,7 @@ export default function UserApp({
     try {
       await onSubmitOrderFeedback?.(orderId, feedback)
       setOrders((current) =>
-        current.map((order) =>
-          order.id === orderId ? { ...order, feedback } : order,
-        ),
+        current.map((order) => (order.id === orderId ? { ...order, feedback } : order)),
       )
       notify('Thank you. Your feedback was submitted successfully')
     } catch (error) {
@@ -2317,9 +2178,7 @@ export default function UserApp({
       const request = await onCreateReturnRequest?.(orderId, details)
       if (request) {
         setUserReturns((current) =>
-          current.some((item) => item.id === request.id)
-            ? current
-            : [request, ...current],
+          current.some((item) => item.id === request.id) ? current : [request, ...current],
         )
         notify('Return request submitted successfully')
       }
@@ -2330,40 +2189,27 @@ export default function UserApp({
     }
   }
 
-  const ContentPage = contentPage
-    ? CONTENT_PAGE_COMPONENTS[contentPage]
-    : null
+  const ContentPage = contentPage ? CONTENT_PAGE_COMPONENTS[contentPage] : null
   const passwordActionParams = new URLSearchParams(window.location.search)
-  const passwordResetActionRequested =
-    passwordActionParams.get('mode') === 'resetPassword'
+  const passwordResetActionRequested = passwordActionParams.get('mode') === 'resetPassword'
   const passwordResetActionCode = passwordActionParams.get('oobCode') || ''
-  const protectedAuthPending =
-    authStatus === 'loading' &&
-    Boolean(
-      getProtectedRoute(window.location.pathname),
-    )
+  const requestedPublicRoute = parsePublicPath(window.location.pathname)
+  const requestedProtectedRoute = getProtectedRoute(window.location.pathname)
+  const protectedAuthPending = authStatus === 'loading' && Boolean(requestedProtectedRoute)
   const protectedAccountDataOpen = checkoutOpen || Boolean(accountSection)
-  const catalogDataRequired =
-    checkoutOpen || ['cart', 'wishlist'].includes(accountSection)
+  const catalogDataRequired = checkoutOpen || ['cart', 'wishlist'].includes(accountSection)
   const protectedDataPending =
     protectedAccountDataOpen &&
     authStatus === 'authenticated' &&
     !accountError &&
     (!accountReady || (catalogDataRequired && productsLoading))
   const protectedDataError =
-    protectedAccountDataOpen &&
-    (accountError || (catalogDataRequired ? productsError : ''))
-  const requestedPublicRoute = parsePublicPath(window.location.pathname)
-  const requestedProtectedRoute = getProtectedRoute(window.location.pathname)
+    protectedAccountDataOpen && (accountError || (catalogDataRequired ? productsError : ''))
   const isProductRoute = requestedPublicRoute?.type === 'product'
   const publicProductPending =
-    isProductRoute &&
-    !liveSelectedProduct &&
-    (productsLoading || productRouteStatus === 'pending')
+    isProductRoute && !liveSelectedProduct && (productsLoading || productRouteStatus === 'pending')
   const publicProductNotFound =
-    isProductRoute &&
-    !liveSelectedProduct &&
-    productRouteStatus === 'not-found'
+    isProductRoute && !liveSelectedProduct && productRouteStatus === 'not-found'
   const publicProductError =
     isProductRoute &&
     !liveSelectedProduct &&
@@ -2379,15 +2225,194 @@ export default function UserApp({
     !successfulOrder &&
     !accountSection &&
     !requestedProtectedRoute
+  const isAuthenticatedUser = authStatus === 'authenticated' && Boolean(user)
+  const checkoutPageKey = `${checkoutSelection?.mode || 'cart'}-${
+    checkoutSelection?.items
+      ?.map((item) => variantCartKey(item.productId, item.variantId))
+      .join('-') || 'all'
+  }`
 
   useEffect(() => {
     const destinationReady = isProductRoute
       ? Boolean(liveSelectedProduct) || publicProductNotFound || publicProductError
       : !productsLoading
-    if (destinationReady) {
-      document.documentElement.dataset.prideAppReady = 'true'
-    }
+    if (destinationReady) document.documentElement.dataset.prideAppReady = 'true'
   }, [isProductRoute, liveSelectedProduct, productsLoading, publicProductError, publicProductNotFound])
+
+  const renderMainContent = () => {
+    if (publicProductPending) return <ProductDetailsSkeleton />
+    if (publicProductNotFound) {
+      return (
+        <StatusCard
+          title="Product not found"
+          description="This product is not available from Pride Circuit."
+        >
+          <button
+            type="button"
+            onClick={() => navigateToProducts('All')}
+            className={`mt-5 ${PRIMARY_BUTTON_CLASS}`}
+          >
+            Browse products
+          </button>
+        </StatusCard>
+      )
+    }
+    if (publicProductError) {
+      return (
+        <StatusCard
+          title="Product details are temporarily unavailable"
+          description="We could not load the public catalog. Please retry in a moment."
+        >
+          <button type="button" onClick={onRetryProducts} className={`mt-5 ${PRIMARY_BUTTON_CLASS}`}>
+            Retry loading
+          </button>
+        </StatusCard>
+      )
+    }
+    if (protectedAuthPending || protectedDataPending) {
+      return requestedProtectedRoute?.page === 'checkout' ? (
+        <CheckoutPageSkeleton />
+      ) : (
+        <LoadingSection
+          label={
+            protectedDataPending
+              ? 'Loading your latest saved data from Firebase…'
+              : 'Checking your account…'
+          }
+        />
+      )
+    }
+    if (protectedDataError) {
+      return (
+        <StatusCard title="Account data is unavailable" description={protectedDataError}>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {accountError && (
+              <button type="button" onClick={retryAccountData} className={PRIMARY_BUTTON_CLASS}>
+                Retry loading
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={checkoutOpen ? closeCheckout : closeAccountPanel}
+              className="rounded-full border border-slate-200 bg-white px-5 py-3 text-xs font-extrabold text-slate-700"
+            >
+              Back to store
+            </button>
+          </div>
+        </StatusCard>
+      )
+    }
+    if (successfulOrder && isAuthenticatedUser) {
+      return (
+        <OrderSuccessPage
+          order={successfulOrder}
+          onVerifyPayment={handleVerifyCashfreeOrder}
+          onRetryPayment={handleRetryCashfreePayment}
+          paymentRetrying={cashfreeRetrying}
+          onContinueShopping={closeOrderSuccess}
+          onViewOrders={viewSuccessfulOrder}
+        />
+      )
+    }
+    if (checkoutOpen && isAuthenticatedUser) {
+      return (
+        <CheckoutPage
+          key={checkoutPageKey}
+          items={activeCheckoutItems}
+          initialCouponCode={checkoutCouponCode}
+          coupons={customerCoupons}
+          savedAddresses={savedAddresses}
+          savedPayments={savedPayments}
+          user={user}
+          onSaveAddress={handleSaveAddress}
+          onPrepareCheckout={flushPendingAccountChanges}
+          onBack={closeCheckout}
+          onPlaceOrder={handlePlaceOrder}
+          onUpdateQuantity={handleCheckoutUpdateQuantity}
+          onRemoveItem={handleCheckoutRemoveItem}
+          onOpenPolicy={handleOpenPolicy}
+          checkoutMode={isBuyNowCheckout ? 'buy-now' : 'cart'}
+          shippingSettings={shippingSettings}
+          taxSettings={invoiceSettings.tax}
+          storeName={adminSettings.store.name}
+          initialDraft={checkoutDraft}
+          onDraftChange={persistCheckoutDraft}
+        />
+      )
+    }
+    if (liveSelectedProduct && reviewsOpen) {
+      return (
+        <ProductReviewsPage
+          product={liveSelectedProduct}
+          reviews={selectedProductReviews}
+          onBack={closeReviews}
+        />
+      )
+    }
+    if (liveSelectedProduct) {
+      return (
+        <ProductDetailsPage
+          key={liveSelectedProduct.id}
+          product={liveSelectedProduct}
+          relatedProducts={relatedProducts}
+          deliveryAddress={savedAddresses.find((address) => address.isDefault) || savedAddresses[0]}
+          likedIds={user ? likedIds : []}
+          onBack={closeProductDetails}
+          onLike={handleLike}
+          onAdd={handleAdd}
+          onBuyNow={handleBuyNow}
+          onViewProduct={navigateToProduct}
+          onViewAllReviews={navigateToReviews}
+          shippingSettings={shippingSettings}
+          taxSettings={invoiceSettings.tax}
+          reviews={selectedProductReviews}
+        />
+      )
+    }
+    if (categoriesOpen) {
+      return (
+        <AllCategoriesPage
+          categories={categories}
+          products={products}
+          loading={productsLoading || categoriesLoading}
+          onBack={closeCategories}
+          onSelect={navigateToCategory}
+        />
+      )
+    }
+    if (ContentPage) return <ContentPage onBack={closeContentPage} />
+    if (productsOpen) {
+      return (
+        <ProductsPage
+          products={products}
+          filteredProducts={filteredProducts}
+          suggestedProducts={suggestedProducts}
+          categories={categories}
+          subcategories={subcategories}
+          query={query}
+          activeCategory={category}
+          activeCategoryId={categoryId}
+          activeSubcategory={subcategory}
+          sortBy={sortBy}
+          likedIds={user ? likedIds : []}
+          loading={productsLoading}
+          error={productsError}
+          onRetry={onRetryProducts}
+          onBack={closeProducts}
+          onQueryChange={setQuery}
+          onSearchSubmit={handleProductsSearch}
+          onCategoryChange={handleProductsCategory}
+          onSubcategoryChange={handleProductsSubcategory}
+          onSortChange={setSortBy}
+          onProductSelect={navigateToProduct}
+          onLike={handleLike}
+          onAdd={handleAdd}
+          onBuyNow={handleBuyNow}
+        />
+      )
+    }
+    return null
+  }
 
   return (
     <div className="customer-shell min-h-screen overflow-x-clip bg-[#f7f8f5] pb-[calc(5rem+env(safe-area-inset-bottom))] sm:pb-16 lg:pb-0">
@@ -2425,206 +2450,36 @@ export default function UserApp({
         onLogout={() => setLogoutConfirmOpen(true)}
         hidePhoneNavigation={authOpen && !passwordResetActionRequested}
       />
-      <Suspense
-        fallback={
-          <section className="grid min-h-[55vh] place-items-center px-6 text-center" aria-live="polite" aria-busy="true">
-            <div>
-              <span className="mx-auto block size-9 animate-spin rounded-full border-4 border-[#75916f]/25 border-t-[#536a50]" />
-              <p className="mt-4 text-sm font-bold text-[#425443]">Loading page…</p>
-            </div>
-          </section>
-        }
-      >
-      <main>
-        <div hidden={!homepageOpen} aria-hidden={!homepageOpen || undefined}>
-          <HomeScrollReveal>
-            <HeroSection
-              banner={marketingSettings?.homeBanner}
-              onShopNow={() =>
-                document
-                  .getElementById('catalog')
-                  ?.scrollIntoView({ behavior: 'smooth' })
-              }
-            />
-            <CategoryStrip
-              categories={categories}
-              products={products}
-              promotions={marketingSettings?.categoryPromotions}
-              onSelect={navigateToCategory}
-              onViewAll={navigateToCategories}
-            />
-            <HomepageProductSections
-              products={products}
-              initialLoading={productsLoading && products.length === 0}
-              categories={categories}
-              featuredProductIds={marketingSettings?.featuredProductIds || []}
-              likedIds={user ? likedIds : []}
-              onLike={handleLike}
-              onAdd={handleAdd}
-              onBuyNow={handleBuyNow}
-              onView={navigateToProduct}
-            />
-          </HomeScrollReveal>
-        </div>
-        {publicProductPending ? (
-          <ProductDetailsSkeleton />
-        ) : publicProductNotFound ? (
-          <section className="grid min-h-[55vh] place-items-center px-6 text-center">
-            <div className="max-w-md rounded-[28px] bg-white p-8 shadow-sm">
-              <h1 className="text-lg font-extrabold text-slate-900">Product not found</h1>
-              <p className="mt-3 text-xs font-semibold leading-5 text-slate-500">This product is not available from Pride Circuit.</p>
-              <button type="button" onClick={() => navigateToProducts('All')} className="mt-5 rounded-full bg-[#253329] px-5 py-3 text-xs font-extrabold text-white">Browse products</button>
-            </div>
-          </section>
-        ) : publicProductError ? (
-          <section className="grid min-h-[55vh] place-items-center px-6 text-center">
-            <div className="max-w-md rounded-[28px] bg-white p-8 shadow-sm">
-              <h1 className="text-lg font-extrabold text-slate-900">Product details are temporarily unavailable</h1>
-              <p className="mt-3 text-xs font-semibold leading-5 text-slate-500">We could not load the public catalog. Please retry in a moment.</p>
-              <button type="button" onClick={onRetryProducts} className="mt-5 rounded-full bg-[#253329] px-5 py-3 text-xs font-extrabold text-white">Retry loading</button>
-            </div>
-          </section>
-        ) : protectedAuthPending || protectedDataPending ? (
-          requestedProtectedRoute?.page === 'checkout' ? (
-            <CheckoutPageSkeleton />
-          ) : (
-          <section
-            className="grid min-h-[55vh] place-items-center px-6 text-center"
-            aria-live="polite"
-            aria-busy="true"
-          >
-            <div>
-              <span className="mx-auto block size-9 animate-spin rounded-full border-4 border-[#75916f]/25 border-t-[#536a50]" />
-              <p className="mt-4 text-sm font-bold text-[#425443]">
-                {protectedDataPending
-                  ? 'Loading your latest saved data from Firebase…'
-                  : 'Checking your account…'}
-              </p>
-            </div>
-          </section>
-          )
-        ) : protectedDataError ? (
-          <section className="grid min-h-[55vh] place-items-center px-6 text-center">
-            <div className="max-w-md rounded-[28px] bg-white p-8 shadow-sm">
-              <h1 className="text-lg font-extrabold text-slate-900">
-                Account data is unavailable
-              </h1>
-              <p className="mt-3 text-xs font-semibold leading-5 text-slate-500">
-                {protectedDataError}
-              </p>
-              <div className="mt-5 flex flex-wrap justify-center gap-2">
-                {accountError && (
-                  <button type="button" onClick={retryAccountData} className="rounded-full bg-[#253329] px-5 py-3 text-xs font-extrabold text-white">
-                    Retry loading
-                  </button>
-                )}
-                <button type="button" onClick={checkoutOpen ? closeCheckout : closeAccountPanel} className="rounded-full border border-slate-200 bg-white px-5 py-3 text-xs font-extrabold text-slate-700">
-                  Back to store
-                </button>
-              </div>
-            </div>
-          </section>
-        ) : successfulOrder && authStatus === 'authenticated' && user ? (
-          <OrderSuccessPage
-            order={successfulOrder}
-            onVerifyPayment={handleVerifyCashfreeOrder}
-            onRetryPayment={handleRetryCashfreePayment}
-            paymentRetrying={cashfreeRetrying}
-            onContinueShopping={closeOrderSuccess}
-            onViewOrders={viewSuccessfulOrder}
-          />
-        ) : checkoutOpen && authStatus === 'authenticated' && user ? (
-          <CheckoutPage
-            key={`${checkoutSelection?.mode || 'cart'}-${checkoutSelection?.items?.map((item) => variantCartKey(item.productId, item.variantId)).join('-') || 'all'}`}
-            items={activeCheckoutItems}
-            initialCouponCode={checkoutCouponCode}
-            coupons={customerCoupons}
-            savedAddresses={savedAddresses}
-            savedPayments={savedPayments}
-            user={user}
-            onSaveAddress={handleSaveAddress}
-            onPrepareCheckout={flushPendingAccountChanges}
-            onBack={closeCheckout}
-            onPlaceOrder={handlePlaceOrder}
-            onUpdateQuantity={handleCheckoutUpdateQuantity}
-            onRemoveItem={handleCheckoutRemoveItem}
-            onOpenPolicy={handleOpenPolicy}
-            checkoutMode={
-              checkoutSelection?.mode === 'buy-now' ? 'buy-now' : 'cart'
-            }
-            shippingSettings={shippingSettings}
-            taxSettings={invoiceSettings.tax}
-            storeName={adminSettings.store.name}
-            initialDraft={checkoutDraft}
-            onDraftChange={persistCheckoutDraft}
-          />
-        ) : liveSelectedProduct && reviewsOpen ? (
-          <ProductReviewsPage product={liveSelectedProduct} reviews={selectedProductReviews} onBack={closeReviews} />
-        ) : liveSelectedProduct ? (
-        <ProductDetailsPage
-            key={liveSelectedProduct.id}
-            product={liveSelectedProduct}
-            relatedProducts={relatedProducts}
-            deliveryAddress={
-              savedAddresses.find((address) => address.isDefault) ||
-              savedAddresses[0]
-            }
-            likedIds={user ? likedIds : []}
-            onBack={closeProductDetails}
-            onLike={handleLike}
-            onAdd={handleAdd}
-            onBuyNow={handleBuyNow}
-            onViewProduct={navigateToProduct}
-            onViewAllReviews={navigateToReviews}
-            shippingSettings={shippingSettings}
-            taxSettings={invoiceSettings.tax}
-            reviews={selectedProductReviews}
-          />
-        ) : categoriesOpen ? (
-          <AllCategoriesPage
-            categories={categories}
-            products={products}
-            loading={productsLoading || categoriesLoading}
-            onBack={closeCategories}
-            onSelect={navigateToCategory}
-          />
-        ) : ContentPage ? (
-          <ContentPage onBack={closeContentPage} />
-        ) : productsOpen ? (
-          <ProductsPage
-            products={products}
-            filteredProducts={filteredProducts}
-            suggestedProducts={suggestedProducts}
-            categories={categories}
-            subcategories={subcategories}
-            query={query}
-            activeCategory={category}
-            activeCategoryId={categoryId}
-            activeSubcategory={subcategory}
-            sortBy={sortBy}
-            likedIds={user ? likedIds : []}
-            loading={productsLoading}
-            error={productsError}
-            onRetry={onRetryProducts}
-            onBack={closeProducts}
-            onQueryChange={setQuery}
-            onSearchSubmit={handleProductsSearch}
-            onCategoryChange={handleProductsCategory}
-            onSubcategoryChange={handleProductsSubcategory}
-            onSortChange={setSortBy}
-            onProductSelect={navigateToProduct}
-            onLike={handleLike}
-            onAdd={handleAdd}
-            onBuyNow={handleBuyNow}
-          />
-        ) : null}
-      </main>
+      <Suspense fallback={<LoadingSection label="Loading page…" />}>
+        <main>
+          <div hidden={!homepageOpen} aria-hidden={!homepageOpen || undefined}>
+            <HomeScrollReveal>
+              <HeroSection banner={marketingSettings?.homeBanner} onShopNow={scrollToCatalog} />
+              <CategoryStrip
+                categories={categories}
+                products={products}
+                promotions={marketingSettings?.categoryPromotions}
+                onSelect={navigateToCategory}
+                onViewAll={navigateToCategories}
+              />
+              <HomepageProductSections
+                products={products}
+                initialLoading={productsLoading && products.length === 0}
+                categories={categories}
+                featuredProductIds={marketingSettings?.featuredProductIds || []}
+                likedIds={user ? likedIds : []}
+                onLike={handleLike}
+                onAdd={handleAdd}
+                onBuyNow={handleBuyNow}
+                onView={navigateToProduct}
+              />
+            </HomeScrollReveal>
+          </div>
+          {renderMainContent()}
+        </main>
       </Suspense>
       {!checkoutOpen && (
-        <Footer
-          onBeSellerClick={onBeSellerClick}
-          onPageOpen={navigateToContentPage}
-        />
+        <Footer onBeSellerClick={onBeSellerClick} onPageOpen={navigateToContentPage} />
       )}
 
       {authOpen && !passwordResetActionRequested && (
@@ -2663,49 +2518,47 @@ export default function UserApp({
           />
         </Suspense>
       )}
-      {authStatus === 'authenticated' && user && accountReady && !protectedDataPending && !protectedDataError && (
+      {isAuthenticatedUser && accountReady && !protectedDataPending && !protectedDataError && (
         <Suspense fallback={null}>
           <AccountPanel
-          key={orderToViewId || 'account-panel'}
-          section={accountSection}
-          user={user}
-          wishlistProducts={products.filter((product) =>
-            likedIds.includes(product.id),
-          )}
-          orders={orders}
-          returnRequests={returnRequests}
-          coupons={customerCoupons}
-          initialOrderId={orderToViewId}
-          cartItems={cart.items}
-          savedCartItems={cart.savedItems}
-          cartIssues={cart.issues}
-          savedAddresses={savedAddresses}
-          savedPayments={savedPayments}
-          onSectionChange={handleAccountSectionChange}
-          onClose={closeAccountPanel}
-          onUpdateUser={handleUpdateUser}
-          onRemoveWishlist={handleLike}
-          onViewProduct={navigateToProduct}
-          onAddToCart={handleAdd}
-          onChangeQuantity={cart.changeQuantity}
-          onRemoveCartItem={handleRemoveCartItem}
-          onSaveCartItem={cart.saveForLater}
-          onMoveSavedItemToCart={cart.moveToCart}
-          onRemoveSavedItem={cart.removeSaved}
-          onDismissUnavailableCartItems={cart.removeUnavailable}
-          onSaveAddress={handleSaveAddress}
-          onDeleteAddress={handleDeleteAddress}
-          onSetDefaultAddress={handleDefaultAddress}
-          onSavePayment={handleSavePayment}
-          onDeletePayment={handleDeletePayment}
-          onSetDefaultPayment={handleDefaultPayment}
-          onCheckout={handleAccountCheckout}
-          onCreateReturnRequest={handleCreateReturnRequest}
-          onCancelOrder={handleCancelUserOrder}
-          onSubmitOrderFeedback={handleSubmitFeedback}
-          onLogout={handleLogout}
-          shippingSettings={shippingSettings}
-          invoiceSettings={invoiceSettings}
+            key={orderToViewId || 'account-panel'}
+            section={accountSection}
+            user={user}
+            wishlistProducts={wishlistProducts}
+            orders={orders}
+            returnRequests={userReturns}
+            coupons={customerCoupons}
+            initialOrderId={orderToViewId}
+            cartItems={cart.items}
+            savedCartItems={cart.savedItems}
+            cartIssues={cart.issues}
+            savedAddresses={savedAddresses}
+            savedPayments={savedPayments}
+            onSectionChange={handleAccountSectionChange}
+            onClose={closeAccountPanel}
+            onUpdateUser={handleUpdateUser}
+            onRemoveWishlist={handleLike}
+            onViewProduct={navigateToProduct}
+            onAddToCart={handleAdd}
+            onChangeQuantity={cart.changeQuantity}
+            onRemoveCartItem={handleRemoveCartItem}
+            onSaveCartItem={cart.saveForLater}
+            onMoveSavedItemToCart={cart.moveToCart}
+            onRemoveSavedItem={cart.removeSaved}
+            onDismissUnavailableCartItems={cart.removeUnavailable}
+            onSaveAddress={handleSaveAddress}
+            onDeleteAddress={handleDeleteAddress}
+            onSetDefaultAddress={handleDefaultAddress}
+            onSavePayment={handleSavePayment}
+            onDeletePayment={handleDeletePayment}
+            onSetDefaultPayment={handleDefaultPayment}
+            onCheckout={handleAccountCheckout}
+            onCreateReturnRequest={handleCreateReturnRequest}
+            onCancelOrder={handleCancelUserOrder}
+            onSubmitOrderFeedback={handleSubmitFeedback}
+            onLogout={handleLogout}
+            shippingSettings={shippingSettings}
+            invoiceSettings={invoiceSettings}
           />
         </Suspense>
       )}
