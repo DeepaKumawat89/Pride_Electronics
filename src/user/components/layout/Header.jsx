@@ -1,16 +1,14 @@
-import {
-  Grid2X2,
-  Heart,
-  Home,
-  ShoppingBag,
-  UserRound,
-} from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { Grid2X2, Heart, Home, ShoppingBag, UserRound } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import prideCircuitLogo from '../../../../images/PRIDECIRCUIT Electronic Logo.png'
 import ProfileMenu from '../profile/ProfileMenu'
 import ProductSearch from './ProductSearch'
 
-export default function Header({
+const SCROLL_DELTA = 6
+const DRAG_THRESHOLD = 6
+const DRAG_AXIS_RATIO = 1.25
+
+function Header({
   products,
   searchQuery,
   user,
@@ -32,55 +30,71 @@ export default function Header({
   onLogout,
   hidePhoneNavigation = false,
 }) {
-  const goHome = () => {
-    onHome()
-  }
+  const isAuthLoading = authStatus === 'loading'
 
-  const openCart = () => {
-    onCartOpen()
-  }
-
-  const openAccount = () => {
-    if (authStatus === 'loading') return
+  // Wrapped so handlers never receive the click event as an argument.
+  const goHome = useCallback(() => onHome(), [onHome])
+  const openCart = useCallback(() => onCartOpen(), [onCartOpen])
+  const openAccount = useCallback(() => {
+    if (isAuthLoading) return
     if (user) onProfileSelect('profile')
     else onAuthOpen()
-  }
+  }, [isAuthLoading, user, onProfileSelect, onAuthOpen])
 
-  const navigationItems = [
-    {
-      icon: Home,
-      label: 'Home',
-      active: !accountSection && !productsOpen && !contentPageOpen,
-      onClick: goHome,
-    },
-    {
-      icon: Grid2X2,
-      label: 'Products',
-      active: productsOpen && !accountSection,
-      onClick: onProductsOpen,
-    },
-    {
-      icon: ShoppingBag,
-      label: 'Cart',
-      count: cartCount,
-      active: accountSection === 'cart',
-      onClick: openCart,
-      disabled: authStatus === 'loading',
-    },
-    {
-      icon: UserRound,
-      label: 'Account',
-      active: Boolean(accountSection && accountSection !== 'cart'),
-      onClick: openAccount,
-      disabled: authStatus === 'loading',
-    },
-  ]
+  const navigationItems = useMemo(
+    () => [
+      {
+        icon: Home,
+        label: 'Home',
+        active: !accountSection && !productsOpen && !contentPageOpen,
+        onClick: goHome,
+      },
+      {
+        icon: Grid2X2,
+        label: 'Products',
+        active: productsOpen && !accountSection,
+        onClick: onProductsOpen,
+      },
+      {
+        icon: ShoppingBag,
+        label: 'Cart',
+        count: cartCount,
+        active: accountSection === 'cart',
+        onClick: openCart,
+        disabled: isAuthLoading,
+      },
+      {
+        icon: UserRound,
+        label: 'Account',
+        active: Boolean(accountSection && accountSection !== 'cart'),
+        onClick: openAccount,
+        disabled: isAuthLoading,
+      },
+    ],
+    [
+      accountSection,
+      productsOpen,
+      contentPageOpen,
+      cartCount,
+      isAuthLoading,
+      goHome,
+      onProductsOpen,
+      openCart,
+      openAccount,
+    ],
+  )
+
+  const searchProps = {
+    products,
+    value: searchQuery,
+    onChange: onSearch,
+    onSubmitQuery: onSearchSubmit,
+    onSelect: onProductSelect,
+  }
 
   return (
     <>
-      <header
-        className="sticky top-0 z-40 border-b border-slate-200/80 bg-[#f7f8f5]/95 backdrop-blur-xl"
-      >
+      <header className="sticky top-0 z-40 border-b border-slate-200/80 bg-[#f7f8f5]/95 backdrop-blur-xl">
         <div className="mx-auto max-w-[1440px] px-3 sm:px-6 lg:px-10">
           <div className="hidden h-[76px] items-center gap-4 lg:flex xl:gap-6">
             <button
@@ -99,18 +113,11 @@ export default function Header({
             </button>
 
             <div className="ml-auto min-w-56 max-w-2xl flex-1">
-              <ProductSearch
-                products={products}
-                value={searchQuery}
-                onChange={onSearch}
-                onSubmitQuery={onSearchSubmit}
-                onSelect={onProductSelect}
-                placeholder="Search products, brands..."
-              />
+              <ProductSearch {...searchProps} placeholder="Search products, brands..." />
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              {authStatus === 'loading' ? (
+              {isAuthLoading ? (
                 <button
                   type="button"
                   disabled
@@ -142,7 +149,7 @@ export default function Header({
 
               <button
                 type="button"
-                disabled={authStatus === 'loading'}
+                disabled={isAuthLoading}
                 onClick={onWishlistOpen}
                 className="relative grid size-11 place-items-center rounded-full border border-slate-200 bg-white text-slate-700 transition hover:border-[#ff5c35] hover:text-[#ff5c35] disabled:cursor-wait disabled:opacity-50"
                 aria-label="Wishlist"
@@ -155,7 +162,7 @@ export default function Header({
                 )}
               </button>
 
-              <CartButton cartCount={cartCount} onClick={openCart} disabled={authStatus === 'loading'} />
+              <CartButton cartCount={cartCount} onClick={openCart} disabled={isAuthLoading} />
             </div>
           </div>
 
@@ -176,18 +183,10 @@ export default function Header({
             </button>
 
             <div className="min-w-0 flex-1">
-              <ProductSearch
-                products={products}
-                value={searchQuery}
-                onChange={onSearch}
-                onSubmitQuery={onSearchSubmit}
-                onSelect={onProductSelect}
-                placeholder="Search..."
-                mobile
-              />
+              <ProductSearch {...searchProps} placeholder="Search..." mobile />
             </div>
 
-            <CartButton cartCount={cartCount} onClick={openCart} compact disabled={authStatus === 'loading'} />
+            <CartButton cartCount={cartCount} onClick={openCart} compact disabled={isAuthLoading} />
           </div>
         </div>
       </header>
@@ -207,7 +206,12 @@ export default function Header({
   )
 }
 
-function CartButton({ cartCount, onClick, compact = false, disabled = false }) {
+const CartButton = memo(function CartButton({
+  cartCount,
+  onClick,
+  compact = false,
+  disabled = false,
+}) {
   return (
     <button
       type="button"
@@ -224,9 +228,16 @@ function CartButton({ cartCount, onClick, compact = false, disabled = false }) {
       )}
     </button>
   )
-}
+})
 
-function MobileNavItem({ icon: Icon, label, onClick, active = false, count = 0, disabled = false }) {
+const MobileNavItem = memo(function MobileNavItem({
+  icon: Icon,
+  label,
+  onClick,
+  active = false,
+  count = 0,
+  disabled = false,
+}) {
   return (
     <button
       type="button"
@@ -245,62 +256,65 @@ function MobileNavItem({ icon: Icon, label, onClick, active = false, count = 0, 
       <span className="truncate">{label}</span>
     </button>
   )
-}
+})
 
 function PhoneBottomNavigation({ items }) {
   const navRef = useRef(null)
   const dragRef = useRef(null)
   const suppressClickRef = useRef(false)
+  const suppressTimerRef = useRef(null)
   const [compact, setCompact] = useState(false)
   const [dragPosition, setDragPosition] = useState(null)
   const [dragging, setDragging] = useState(false)
+
   const activeIndex = items.findIndex((item) => item.active)
 
+  // Shrink the nav while scrolling down, restore when scrolling up or at top.
+  // Capture phase also catches scrolling inside nested containers.
   useEffect(() => {
-    const scrollAnchors = new WeakMap()
-    scrollAnchors.set(window, Math.max(window.scrollY, 0))
+    const anchors = new WeakMap()
+    anchors.set(window, Math.max(window.scrollY, 0))
 
     const handleScroll = (event) => {
-      const scrollSource = event.target === document ? window : event.target
-      const nextScrollY = Math.max(
-        scrollSource === window ? window.scrollY : scrollSource.scrollTop,
+      const source = event.target === document ? window : event.target
+      const current = Math.max(
+        source === window ? window.scrollY : source.scrollTop,
         0,
       )
-      const lastScrollY = scrollAnchors.get(scrollSource) ?? 0
-      const distance = nextScrollY - lastScrollY
+      const distance = current - (anchors.get(source) ?? 0)
 
-      if (nextScrollY <= 8) {
+      if (current <= 8) {
         setCompact(false)
-        scrollAnchors.set(scrollSource, nextScrollY)
-      } else if (distance >= 6) {
+      } else if (distance >= SCROLL_DELTA) {
         setCompact(true)
-        scrollAnchors.set(scrollSource, nextScrollY)
-      } else if (distance <= -6) {
+      } else if (distance > -SCROLL_DELTA) {
+        return
+      } else {
         setCompact(false)
-        scrollAnchors.set(scrollSource, nextScrollY)
       }
+      anchors.set(source, current)
     }
 
-    window.addEventListener('scroll', handleScroll, {
-      capture: true,
-      passive: true,
-    })
-    return () => {
-      window.removeEventListener('scroll', handleScroll, true)
-    }
+    window.addEventListener('scroll', handleScroll, { capture: true, passive: true })
+    return () => window.removeEventListener('scroll', handleScroll, true)
   }, [])
 
-  const getDragPosition = (clientX) => {
-    const nav = navRef.current
-    if (!nav) return activeIndex
+  useEffect(() => () => window.clearTimeout(suppressTimerRef.current), [])
 
-    const bounds = nav.getBoundingClientRect()
-    const renderedScale = bounds.width / nav.offsetWidth || 1
-    const localX = (clientX - bounds.left) / renderedScale
-    const itemWidth = nav.clientWidth / items.length
-    const position = localX / itemWidth - 0.5
-    return Math.min(items.length - 1, Math.max(0, position))
-  }
+  // Converts a pointer X coordinate to a fractional item index.
+  const getDragPosition = useCallback(
+    (clientX) => {
+      const nav = navRef.current
+      if (!nav) return activeIndex
+
+      const bounds = nav.getBoundingClientRect()
+      const scale = bounds.width / nav.offsetWidth || 1
+      const itemWidth = nav.clientWidth / items.length
+      const position = (clientX - bounds.left) / scale / itemWidth - 0.5
+      return Math.min(items.length - 1, Math.max(0, position))
+    },
+    [activeIndex, items.length],
+  )
 
   const handlePointerDown = (event, index) => {
     if (index !== activeIndex || items[index].disabled) return
@@ -321,12 +335,11 @@ function PhoneBottomNavigation({ items }) {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
 
-    const horizontalDistance = event.clientX - drag.startX
-    const verticalDistance = event.clientY - drag.startY
-
     if (!drag.moved) {
-      if (Math.abs(horizontalDistance) < 6) return
-      if (Math.abs(verticalDistance) > Math.abs(horizontalDistance) * 1.25) return
+      const dx = event.clientX - drag.startX
+      const dy = event.clientY - drag.startY
+      if (Math.abs(dx) < DRAG_THRESHOLD) return
+      if (Math.abs(dy) > Math.abs(dx) * DRAG_AXIS_RATIO) return
       drag.moved = true
       setDragging(true)
     }
@@ -349,14 +362,14 @@ function PhoneBottomNavigation({ items }) {
       const nextIndex = Math.round(getDragPosition(event.clientX))
       const nextItem = items[nextIndex]
 
+      // Prevent the click fired after a drag from re-triggering navigation.
       suppressClickRef.current = true
-      window.setTimeout(() => {
+      window.clearTimeout(suppressTimerRef.current)
+      suppressTimerRef.current = window.setTimeout(() => {
         suppressClickRef.current = false
       }, 0)
 
-      if (nextIndex !== activeIndex && !nextItem.disabled) {
-        nextItem.onClick()
-      }
+      if (nextIndex !== activeIndex && !nextItem.disabled) nextItem.onClick()
     }
 
     setDragging(false)
@@ -445,3 +458,5 @@ function PhoneNavItem({
     </button>
   )
 }
+
+export default memo(Header)

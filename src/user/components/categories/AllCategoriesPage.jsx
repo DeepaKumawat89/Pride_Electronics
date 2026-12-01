@@ -1,20 +1,20 @@
 import { ArrowLeft, Search, Tags, X } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useDeferredValue, useMemo, useState } from 'react'
 import { productBelongsToCategory } from '../../../utils/catalogTaxonomy'
 import CategoryTile from './CategoryTile'
 
+// ---- Constants ----
 const CATEGORY_SKELETON_COUNT = 10
+const CATEGORY_GRID_CLASS = 'mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5'
+const SKELETON_KEYS = Array.from({ length: CATEGORY_SKELETON_COUNT }, (_, index) => index)
 
+// ---- Presentational pieces ----
 function CategoryCardSkeletons() {
   return (
-    <div
-      className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5"
-      aria-label="Loading categories"
-      aria-busy="true"
-    >
-      {Array.from({ length: CATEGORY_SKELETON_COUNT }, (_, index) => (
+    <div className={CATEGORY_GRID_CLASS} aria-label="Loading categories" aria-busy="true">
+      {SKELETON_KEYS.map((key) => (
         <div
-          key={index}
+          key={key}
           className="min-h-36 rounded-[24px] border border-white/80 bg-white p-4 shadow-sm sm:min-h-40 sm:p-5"
           aria-hidden="true"
         >
@@ -30,6 +30,23 @@ function CategoryCardSkeletons() {
   )
 }
 
+function EmptySearchState({ onReset }) {
+  return (
+    <div className="mt-5 rounded-[24px] border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
+      <p className="text-base font-extrabold text-slate-800">No categories found</p>
+      <p className="mt-2 text-xs font-medium text-slate-500">Try a shorter or different search term.</p>
+      <button
+        type="button"
+        onClick={onReset}
+        className="mt-5 rounded-full bg-[#397a4a] px-5 py-2.5 text-[10px] font-extrabold text-white"
+      >
+        Show every category
+      </button>
+    </div>
+  )
+}
+
+// ---- Main component ----
 export default function AllCategoriesPage({
   categories = [],
   products = [],
@@ -38,33 +55,66 @@ export default function AllCategoriesPage({
   onSelect,
 }) {
   const [query, setQuery] = useState('')
+  // Lets typing stay responsive while the filtered grid re-renders in the background.
+  const deferredQuery = useDeferredValue(query)
+  const clearQuery = () => setQuery('')
+
   const activeCategories = useMemo(
     () => categories.filter((category) => category.enabled !== false),
     [categories],
   )
-  const categoryCounts = useMemo(
+
+  // Product count per category id, recalculated only when data changes (not on search).
+  const categoryCounts = useMemo(() => {
+    const counts = new Map()
+    for (const category of activeCategories) {
+      let count = 0
+      for (const product of products) {
+        if (productBelongsToCategory(product, category)) count += 1
+      }
+      counts.set(String(category.id), count)
+    }
+    return counts
+  }, [activeCategories, products])
+
+  // Lowercased search text built once per data change instead of on every keystroke.
+  const searchableCategories = useMemo(
     () =>
-      new Map(
-        activeCategories.map((category) => [
-          String(category.id),
-          products.filter((product) =>
-            productBelongsToCategory(product, category),
-          ).length,
-        ]),
-      ),
-    [activeCategories, products],
+      activeCategories.map((category) => ({
+        category,
+        searchText: `${category.name} ${category.description || ''}`.toLowerCase(),
+      })),
+    [activeCategories],
   )
+
   const visibleCategories = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase()
+    const normalizedQuery = deferredQuery.trim().toLowerCase()
     if (!normalizedQuery) return activeCategories
-    return activeCategories.filter((category) =>
-      `${category.name} ${category.description || ''}`
-        .toLowerCase()
-        .includes(normalizedQuery),
+    return searchableCategories
+      .filter(({ searchText }) => searchText.includes(normalizedQuery))
+      .map(({ category }) => category)
+  }, [activeCategories, searchableCategories, deferredQuery])
+
+  // Skeletons only on first load; later refreshes keep showing existing data.
+  const showInitialSkeletons = loading && (!activeCategories.length || !products.length)
+
+  const renderCategories = () => {
+    if (showInitialSkeletons) return <CategoryCardSkeletons />
+    if (!visibleCategories.length) return <EmptySearchState onReset={clearQuery} />
+    return (
+      <div className={CATEGORY_GRID_CLASS}>
+        {visibleCategories.map((category) => (
+          <CategoryTile
+            key={category.id}
+            category={category}
+            categories={categories}
+            productCount={categoryCounts.get(String(category.id)) || 0}
+            onSelect={onSelect}
+          />
+        ))}
+      </div>
     )
-  }, [activeCategories, query])
-  const showInitialSkeletons =
-    loading && (!activeCategories.length || !products.length)
+  }
 
   return (
     <div className="min-h-[70vh] bg-[#f7f8f5]">
@@ -77,6 +127,7 @@ export default function AllCategoriesPage({
           <ArrowLeft size={14} /> Back to home
         </button>
 
+        {/* Hero + search */}
         <div className="mt-7 grid gap-6 rounded-[28px] bg-[#e4f1e7] p-5 sm:p-7 lg:grid-cols-[minmax(0,1fr)_minmax(320px,440px)] lg:items-end lg:p-9">
           <div>
             <span className="inline-flex items-center gap-2 rounded-full bg-white/75 px-3 py-1.5 text-[9px] font-extrabold uppercase tracking-[0.16em] text-[#397a4a]">
@@ -106,7 +157,7 @@ export default function AllCategoriesPage({
             {query && (
               <button
                 type="button"
-                onClick={() => setQuery('')}
+                onClick={clearQuery}
                 className="absolute right-2 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-full text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
                 aria-label="Clear category search"
               >
@@ -116,6 +167,7 @@ export default function AllCategoriesPage({
           </label>
         </div>
 
+        {/* Section header + count */}
         <div className="mt-8 flex items-end justify-between gap-4">
           <div>
             <p className="text-[10px] font-extrabold uppercase tracking-[0.16em] text-[#ff5c35]">
@@ -137,33 +189,7 @@ export default function AllCategoriesPage({
           </span>
         </div>
 
-        {showInitialSkeletons ? (
-          <CategoryCardSkeletons />
-        ) : visibleCategories.length ? (
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5">
-            {visibleCategories.map((category) => (
-              <CategoryTile
-                key={category.id}
-                category={category}
-                categories={categories}
-                productCount={categoryCounts.get(String(category.id)) || 0}
-                onSelect={onSelect}
-              />
-            ))}
-          </div>
-        ) : (
-          <div className="mt-5 rounded-[24px] border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
-            <p className="text-base font-extrabold text-slate-800">No categories found</p>
-            <p className="mt-2 text-xs font-medium text-slate-500">Try a shorter or different search term.</p>
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="mt-5 rounded-full bg-[#397a4a] px-5 py-2.5 text-[10px] font-extrabold text-white"
-            >
-              Show every category
-            </button>
-          </div>
-        )}
+        {renderCategories()}
       </section>
     </div>
   )
