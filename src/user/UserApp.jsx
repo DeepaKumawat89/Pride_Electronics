@@ -9,6 +9,7 @@ import HomepageProductSections from './components/home/HomepageProductSections'
 import AllCategoriesPage from './components/categories/AllCategoriesPage'
 import ProductsPage from './components/products/ProductsPage'
 import CheckoutPage, { CheckoutPageSkeleton } from './components/checkout/CheckoutPage'
+import ProductDetailsPage, { ProductDetailsSkeleton } from './components/products/ProductDetailsPage'
 import ProductSeo from './components/seo/ProductSeo'
 import HomeSeo from './components/seo/HomeSeo'
 import CatalogSeo from './components/seo/CatalogSeo'
@@ -82,7 +83,6 @@ import { getProductPath, slugify } from '../utils/slugify'
 import { buildTaxonomyRoutes } from '../utils/catalogRoutes'
 import { getProductBySlugOrId } from '../firebase/products'
 
-const ProductDetailsPage = lazy(() => import('./components/products/ProductDetailsPage'))
 const ProductReviewsPage = lazy(() => import('./components/products/ProductReviewsPage'))
 const AboutUs = lazy(() => import('./components/pages/AboutUs'))
 const ContactUs = lazy(() => import('./components/pages/ContactUs'))
@@ -655,10 +655,17 @@ export default function UserApp({
       replaceLegacyHashRoute(products, taxonomyRoutes)
       const shouldResetScroll =
         event?.type === 'popstate' || !historyRouteSynced.current
+      const restoredScrollPosition = event?.type === 'popstate'
+        ? Math.max(0, Number(event.state?.prideScrollPosition) || 0)
+        : 0
       historyRouteSynced.current = true
       const resetScroll = () => {
         if (shouldResetScroll && !window.location.hash) {
-          window.scrollTo({ top: 0, behavior: 'auto' })
+          window.requestAnimationFrame(() => {
+            window.requestAnimationFrame(() => {
+              window.scrollTo({ top: restoredScrollPosition, behavior: 'auto' })
+            })
+          })
         }
       }
       const protectedRoute = getProtectedRoute(window.location.pathname)
@@ -1159,6 +1166,17 @@ export default function UserApp({
     )
   }
 
+  const rememberCurrentRouteScroll = () => {
+    window.history.replaceState(
+      {
+        ...(window.history.state || {}),
+        prideScrollPosition: Math.max(window.scrollY, 0),
+      },
+      '',
+      `${window.location.pathname}${window.location.search}${window.location.hash}`,
+    )
+  }
+
   const navigateHome = () => {
     resetToStorefront()
     setQuery('')
@@ -1493,6 +1511,7 @@ export default function UserApp({
   }
 
   const navigateToProduct = (product) => {
+    rememberCurrentRouteScroll()
     rememberHomeScrollPosition()
     if (!productHistoryActive.current)
       productReturnSection.current = accountSection
@@ -1562,7 +1581,7 @@ export default function UserApp({
     if (!route) return false
     if (!authenticated && (authStatus !== 'authenticated' || !user)) {
       rememberIntendedRoute(route.path)
-      if (window.location.pathname !== '/') {
+      if (getProtectedRoute(window.location.pathname)) {
         window.history.replaceState(
           { prideProtectedRedirect: route.path },
           '',
@@ -1573,6 +1592,7 @@ export default function UserApp({
       return false
     }
 
+    rememberCurrentRouteScroll()
     rememberHomeScrollPosition()
     sessionStorage.removeItem(INTENDED_ROUTE_SESSION_KEY)
     const historyMethod = replace ? 'replaceState' : 'pushState'
@@ -2447,12 +2467,7 @@ export default function UserApp({
           </HomeScrollReveal>
         </div>
         {publicProductPending ? (
-          <section className="grid min-h-[55vh] place-items-center px-6 text-center" aria-live="polite" aria-busy="true">
-            <div>
-              <span className="mx-auto block size-9 animate-spin rounded-full border-4 border-[#75916f]/25 border-t-[#536a50]" />
-              <p className="mt-4 text-sm font-bold text-[#425443]">Loading product details…</p>
-            </div>
-          </section>
+          <ProductDetailsSkeleton />
         ) : publicProductNotFound ? (
           <section className="grid min-h-[55vh] place-items-center px-6 text-center">
             <div className="max-w-md rounded-[28px] bg-white p-8 shadow-sm">

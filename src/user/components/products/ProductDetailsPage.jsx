@@ -43,6 +43,39 @@ import {
 
 const productViewSelections = new Map()
 
+export function ProductDetailsSkeleton() {
+  return (
+    <div className="min-h-[calc(100dvh-8rem)] bg-[#f7f8f5]" aria-live="polite" aria-busy="true">
+      <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-10">
+        <nav className="mb-5 flex items-center gap-2 sm:mb-7" aria-label="Product loading">
+          <span className="flex items-center gap-2 rounded-full bg-white px-3.5 py-2 text-[11px] font-bold text-slate-700 shadow-sm">
+            <ArrowLeft size={14} /> Back
+          </span>
+          <div className="storefront-skeleton h-3 w-40 rounded-full" />
+        </nav>
+        <section className="mx-auto max-w-[1220px] overflow-hidden rounded-[26px] bg-white shadow-[0_24px_70px_rgba(15,23,42,0.08)] lg:rounded-[32px]">
+          <div className="grid lg:grid-cols-[1.08fr_.92fr]">
+            <div className="bg-[#eef4ed] p-4 sm:p-6 lg:p-7">
+              <div className="storefront-skeleton aspect-[4/3] rounded-[22px] sm:rounded-[26px] lg:aspect-[11/10]" />
+            </div>
+            <div className="flex flex-col justify-center p-5 sm:p-7 lg:p-8">
+              <div className="storefront-skeleton h-3 w-24 rounded-full" />
+              <div className="storefront-skeleton mt-4 h-9 w-4/5 rounded-full" />
+              <div className="storefront-skeleton mt-3 h-4 w-full rounded-full" />
+              <div className="storefront-skeleton mt-2 h-4 w-3/4 rounded-full" />
+              <div className="storefront-skeleton mt-6 h-8 w-32 rounded-full" />
+              <div className="mt-7 grid grid-cols-2 gap-3">
+                <div className="storefront-skeleton h-12 rounded-full" />
+                <div className="storefront-skeleton h-12 rounded-full" />
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  )
+}
+
 function TechnicalSpecificationsSection({ specifications }) {
   const [mobileExpanded, setMobileExpanded] = useState(false)
 
@@ -112,15 +145,11 @@ function TechnicalSpecificationsSection({ specifications }) {
 
 export default function ProductDetailsPage({ product, relatedProducts = [], deliveryAddress, likedIds = [], reviews, onBack, onLike, onAdd, onBuyNow, onViewProduct, onViewAllReviews }) {
   const cachedSelection = productViewSelections.get(String(product.id))
-  useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [])
-
   const [activeImageIndex, setActiveImageIndex] = useState(
     () => cachedSelection?.activeImageIndex || 0,
   )
   const [quantity, setQuantity] = useState(() =>
-    getProductMinimumOrderQuantity(product),
+    Number(cachedSelection?.quantity) || getProductMinimumOrderQuantity(product),
   )
   const [selectedVariantId, setSelectedVariantId] = useState(
     () => cachedSelection?.selectedVariantId || '',
@@ -133,9 +162,10 @@ export default function ProductDetailsPage({ product, relatedProducts = [], deli
   useEffect(() => {
     productViewSelections.set(String(product.id), {
       activeImageIndex,
+      quantity,
       selectedVariantId,
     })
-  }, [activeImageIndex, product.id, selectedVariantId])
+  }, [activeImageIndex, product.id, quantity, selectedVariantId])
 
   useEffect(() => {
     function handleClickOutside(event) {
