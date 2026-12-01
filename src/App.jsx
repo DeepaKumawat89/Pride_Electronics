@@ -75,6 +75,63 @@ import { productForStorefront } from './utils/productVariants'
 
 const AdminApp = lazy(() => import('./admin/AdminApp.jsx'))
 
+const STOREFRONT_CACHE_KEY = 'pride_storefront_cache_v1'
+const STOREFRONT_CACHE_TTL_MS = 2 * 60 * 1000
+const HOMEPAGE_COLLECTION_CACHE_TTL_MS = 10 * 60 * 1000
+let publicProductsRequest = null
+let publicHomepageRequest = null
+
+const readStorefrontCache = () => {
+  try {
+    const cached = JSON.parse(sessionStorage.getItem(STOREFRONT_CACHE_KEY) || 'null')
+    return cached && typeof cached === 'object' ? cached : null
+  } catch {
+    return null
+  }
+}
+
+let storefrontMemoryCache = readStorefrontCache()
+
+const updateStorefrontCache = (patch) => {
+  storefrontMemoryCache = { ...(storefrontMemoryCache || {}), ...patch }
+  try {
+    sessionStorage.setItem(
+      STOREFRONT_CACHE_KEY,
+      JSON.stringify(storefrontMemoryCache),
+    )
+  } catch {
+    // A full or disabled session store should not block the storefront.
+  }
+}
+
+const getPublicProductsOnce = () => {
+  if (!publicProductsRequest) {
+    publicProductsRequest = getProducts().finally(() => {
+      publicProductsRequest = null
+    })
+  }
+  return publicProductsRequest
+}
+
+const getPublicHomepageOnce = () => {
+  if (!publicHomepageRequest) {
+    publicHomepageRequest = Promise.all([
+      getPublicCollectionValues('coupons'),
+      getPublicCollectionValues('categories'),
+      getPublicCollectionValues('subcategories'),
+      getPublicSetting('marketing'),
+      getPublicSetting('shipping'),
+      getPublicSetting('storefront'),
+    ]).finally(() => {
+      publicHomepageRequest = null
+    })
+  }
+  return publicHomepageRequest
+}
+
+const keepCurrentIfUnchanged = (current, next) =>
+  JSON.stringify(current) === JSON.stringify(next) ? current : next
+
 const getChangedProducts = (currentProducts, nextProducts) =>
   nextProducts.filter((nextProduct) => {
     const currentProduct = currentProducts.find(
@@ -179,26 +236,49 @@ function App() {
   const [activePortal, setActivePortal] = useState(() =>
     window.location.pathname.startsWith('/admin') ? 'admin' : 'user',
   ) // 'user' | 'admin'
-  const [productsList, setProductsList] = useState([])
-  const [productsLoading, setProductsLoading] = useState(true)
+  const storefrontCache = useRef(
+    window.location.pathname.startsWith('/admin') ? null : storefrontMemoryCache,
+  ).current
+  const [productsList, setProductsList] = useState(() => storefrontCache?.products || [])
+  const [productsLoading, setProductsLoading] = useState(
+    () => !storefrontCache?.productsUpdatedAt,
+  )
   const [productsError, setProductsError] = useState('')
   const [productsLoadAttempt, setProductsLoadAttempt] = useState(0)
   const [ordersList, setOrdersList] = useState([])
   const [refundsList, setRefundsList] = useState([])
   const [customersList, setCustomersList] = useState([])
   const [returnsList, setReturnsList] = useState([])
-  const [couponsList, setCouponsList] = useState([])
-  const [categoriesList, setCategoriesList] = useState([])
-  const [subcategoriesList, setSubcategoriesList] = useState([])
+  const [couponsList, setCouponsList] = useState(() => storefrontCache?.coupons || [])
+  const [categoriesList, setCategoriesList] = useState(() => storefrontCache?.categories || [])
+  const [subcategoriesList, setSubcategoriesList] = useState(() => storefrontCache?.subcategories || [])
   const [publicReviews, setPublicReviews] = useState([])
   const [adminReviews, setAdminReviews] = useState([])
   const [adminAuthenticated, setAdminAuthenticated] = useState(false)
-  const [marketingSettings, setMarketingSettings] = useState(initialMarketingSettings)
-  const [shippingSettings, setShippingSettings] = useState(initialShippingSettings)
-  const [invoiceSettings, setInvoiceSettings] = useState(initialInvoiceSettings)
-  const [invoiceSettingsLoading, setInvoiceSettingsLoading] = useState(true)
+  const [marketingSettings, setMarketingSettings] = useState(() =>
+    mergeSetting(initialMarketingSettings, storefrontCache?.marketing),
+  )
+  const [shippingSettings, setShippingSettings] = useState(() =>
+    mergeSetting(initialShippingSettings, storefrontCache?.shipping),
+  )
+  const [invoiceSettings, setInvoiceSettings] = useState(() => ({
+    ...initialInvoiceSettings,
+    tax: {
+      ...initialInvoiceSettings.tax,
+      ...(storefrontCache?.storefront?.tax || {}),
+      gstEnabled: true,
+      pricesIncludeTax: false,
+    },
+  }))
+  const [invoiceSettingsLoading, setInvoiceSettingsLoading] = useState(
+    () => !storefrontCache?.homepageUpdatedAt,
+  )
   const [invoiceSettingsError, setInvoiceSettingsError] = useState('')
-  const [adminSettings, setAdminSettings] = useState(initialAdminSettings)
+  const [adminSettings, setAdminSettings] = useState(() => ({
+    ...initialAdminSettings,
+    store: { ...initialAdminSettings.store, ...(storefrontCache?.storefront?.store || {}) },
+    payment: { ...initialAdminSettings.payment, ...(storefrontCache?.storefront?.payment || {}) },
+  }))
   const [initialMaintenanceState] = useState(getInitialMaintenanceState)
   const [maintenanceEnabled, setMaintenanceEnabled] = useState(
     initialMaintenanceState.enabled,
@@ -253,14 +333,34 @@ function App() {
 
   useEffect(() => {
     let active = true
+    let refreshTimer = null
+    let lastPublicRefreshAt = storefrontCache?.productsUpdatedAt || 0
     const onProducts = (products) => {
       if (!active) return
-      setProductsList(products)
+      setProductsList((current) =>
+        keepCurrentIfUnchanged(current, products),
+      )
+      if (activePortal === 'user') {
+        lastPublicRefreshAt = Date.now()
+        updateStorefrontCache({ products, productsUpdatedAt: lastPublicRefreshAt })
+      }
       setProductsError('')
       setProductsLoading(false)
     }
     const onError = (error) => {
       if (!active) return
+      const hadCachedProducts = Boolean(lastPublicRefreshAt)
+      if (activePortal === 'user' && productsLoadAttempt === 0) {
+        lastPublicRefreshAt = Date.now()
+      }
+      if (
+        activePortal === 'user' &&
+        productsLoadAttempt === 0 &&
+        hadCachedProducts
+      ) {
+        setProductsLoading(false)
+        return
+      }
       setProductsError(
         error?.message || 'Unable to load products from Firestore.',
       )
@@ -274,15 +374,53 @@ function App() {
       const unsubscribe = subscribeToProducts(onProducts, onError)
       return () => {
         active = false
+        window.clearTimeout(refreshTimer)
         unsubscribe()
       }
     }
 
-    void getProducts().then(onProducts).catch(onError)
+    const schedulePublicRefresh = () => {
+      if (!active || productsLoadAttempt !== 0) return
+      const delay = Math.max(
+        STOREFRONT_CACHE_TTL_MS - (Date.now() - lastPublicRefreshAt),
+        1_000,
+      )
+      refreshTimer = window.setTimeout(() => {
+        if (!active) return
+        if (document.hidden) {
+          lastPublicRefreshAt = Date.now()
+          schedulePublicRefresh()
+          return
+        }
+        void getPublicProductsOnce()
+          .then(onProducts)
+          .catch(onError)
+          .finally(schedulePublicRefresh)
+      }, delay)
+    }
+
+    const cacheIsFresh =
+      productsLoadAttempt === 0 &&
+      storefrontCache?.productsUpdatedAt &&
+      Date.now() - storefrontCache.productsUpdatedAt < STOREFRONT_CACHE_TTL_MS
+    if (cacheIsFresh) {
+      setProductsLoading(false)
+      schedulePublicRefresh()
+      return () => {
+        active = false
+        window.clearTimeout(refreshTimer)
+      }
+    }
+
+    void getPublicProductsOnce()
+      .then(onProducts)
+      .catch(onError)
+      .finally(schedulePublicRefresh)
     return () => {
       active = false
+      window.clearTimeout(refreshTimer)
     }
-  }, [activePortal, adminAuthenticated, productsLoadAttempt])
+  }, [activePortal, adminAuthenticated, productsLoadAttempt, storefrontCache])
 
   useEffect(() => {
     const reportError = (error) => {
@@ -290,17 +428,21 @@ function App() {
         setProductsError(error.message || 'Unable to load store data from Firestore.')
       }
     }
-    const applyMarketing = (value) =>
-      setMarketingSettings(mergeSetting(initialMarketingSettings, value))
-    const applyShipping = (value) =>
-      setShippingSettings(mergeSetting(initialShippingSettings, value))
+    const applyMarketing = (value) => {
+      const next = mergeSetting(initialMarketingSettings, value)
+      setMarketingSettings((current) => keepCurrentIfUnchanged(current, next))
+    }
+    const applyShipping = (value) => {
+      const next = mergeSetting(initialShippingSettings, value)
+      setShippingSettings((current) => keepCurrentIfUnchanged(current, next))
+    }
     const applyStorefront = (value) => {
-        setAdminSettings((current) => ({
+        setAdminSettings((current) => keepCurrentIfUnchanged(current, {
           ...current,
           store: { ...initialAdminSettings.store, ...(value?.store || {}) },
           payment: { ...initialAdminSettings.payment, ...(value?.payment || {}) },
         }))
-        setInvoiceSettings((current) => ({
+        setInvoiceSettings((current) => keepCurrentIfUnchanged(current, {
           ...current,
           tax: {
             ...initialInvoiceSettings.tax,
@@ -331,30 +473,80 @@ function App() {
     }
 
     let active = true
-    void Promise.all([
-      getPublicCollectionValues('coupons'),
-      getPublicCollectionValues('categories'),
-      getPublicCollectionValues('subcategories'),
-      getPublicSetting('marketing'),
-      getPublicSetting('shipping'),
-      getPublicSetting('storefront'),
-    ])
-      .then(([coupons, categories, subcategories, marketing, shipping, storefront]) => {
+    let refreshTimer = null
+    let lastHomepageRefreshAt = storefrontCache?.homepageUpdatedAt || 0
+    const applyHomepageValues = ([
+      coupons,
+      categories,
+      subcategories,
+      marketing,
+      shipping,
+      storefront,
+    ]) => {
+      if (!active) return
+      setCouponsList((current) => keepCurrentIfUnchanged(current, coupons))
+      setCategoriesList((current) => keepCurrentIfUnchanged(current, categories))
+      setSubcategoriesList((current) => keepCurrentIfUnchanged(current, subcategories))
+      applyMarketing(marketing)
+      applyShipping(shipping)
+      applyStorefront(storefront)
+      lastHomepageRefreshAt = Date.now()
+      updateStorefrontCache({
+        coupons,
+        categories,
+        subcategories,
+        marketing,
+        shipping,
+        storefront,
+        homepageUpdatedAt: lastHomepageRefreshAt,
+      })
+    }
+    const handleHomepageError = (error) => {
+      if (!active) return
+      if (!lastHomepageRefreshAt) reportStorefrontError(error)
+      lastHomepageRefreshAt = Date.now()
+    }
+    const scheduleHomepageRefresh = () => {
+      if (!active) return
+      const delay = Math.max(
+        HOMEPAGE_COLLECTION_CACHE_TTL_MS -
+          (Date.now() - lastHomepageRefreshAt),
+        1_000,
+      )
+      refreshTimer = window.setTimeout(() => {
         if (!active) return
-        setCouponsList(coupons)
-        setCategoriesList(categories)
-        setSubcategoriesList(subcategories)
-        applyMarketing(marketing)
-        applyShipping(shipping)
-        applyStorefront(storefront)
-      })
-      .catch((error) => {
-        if (active) reportStorefrontError(error)
-      })
+        if (document.hidden) {
+          lastHomepageRefreshAt = Date.now()
+          scheduleHomepageRefresh()
+          return
+        }
+        void getPublicHomepageOnce()
+          .then(applyHomepageValues)
+          .catch(handleHomepageError)
+          .finally(scheduleHomepageRefresh)
+      }, delay)
+    }
+    const cacheIsFresh =
+      storefrontCache?.homepageUpdatedAt &&
+      Date.now() - storefrontCache.homepageUpdatedAt <
+        HOMEPAGE_COLLECTION_CACHE_TTL_MS
+    if (cacheIsFresh) {
+      scheduleHomepageRefresh()
+      return () => {
+        active = false
+        window.clearTimeout(refreshTimer)
+      }
+    }
+
+    void getPublicHomepageOnce()
+      .then(applyHomepageValues)
+      .catch(handleHomepageError)
+      .finally(scheduleHomepageRefresh)
     return () => {
       active = false
+      window.clearTimeout(refreshTimer)
     }
-  }, [activePortal, adminAuthenticated])
+  }, [activePortal, adminAuthenticated, storefrontCache])
 
   useEffect(() => {
     if (activePortal !== 'user') return undefined

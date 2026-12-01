@@ -426,6 +426,29 @@ const gridClass =
 
 /* ---------- Pieces ---------- */
 
+function InitialProductSkeletons() {
+  return (
+    <section
+      className="mx-auto max-w-[1440px] bg-white px-3 py-7 sm:px-6 sm:py-12 lg:px-10 lg:py-16"
+      aria-label="Loading products"
+      aria-busy="true"
+    >
+      <div className={gridClass}>
+        {Array.from({ length: SECTION_LIMIT }, (_, index) => (
+          <div key={index} className="min-w-0" aria-hidden="true">
+            <div className="aspect-[1/0.9] animate-pulse rounded-[26px] bg-stone-100" />
+            <div className="px-1 pt-4">
+              <div className="h-2 w-2/5 rounded-full bg-stone-100" />
+              <div className="mt-3 h-4 w-4/5 rounded-full bg-stone-100" />
+              <div className="mt-4 h-4 w-2/5 rounded-full bg-stone-100" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  )
+}
+
 const arrowProps = {
   width: 18,
   height: 18,
@@ -605,6 +628,7 @@ function DiscoverSection({ section, number, products, cardProps }) {
 
 export default function HomepageProductSections({
   products = [],
+  initialLoading = false,
   categories = [],
   featuredProductIds = [],
   likedIds = [],
@@ -653,6 +677,8 @@ export default function HomepageProductSections({
       discover,
     }
   }, [categories, featuredProductIds, products])
+
+  if (initialLoading && products.length === 0) return <InitialProductSkeletons />
 
   const hasProducts = Object.values(sections).some((section) => section.length)
   if (!hasProducts) return null

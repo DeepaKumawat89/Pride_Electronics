@@ -141,6 +141,7 @@ const ORDER_SUCCESS_SESSION_KEY = 'pride_last_successful_order'
 const INTENDED_ROUTE_SESSION_KEY = 'pride_intended_protected_route'
 const CHECKOUT_SELECTION_SESSION_KEY = 'pride_checkout_selection'
 const PENDING_CASHFREE_ORDER_STORAGE_KEY = 'pride_pending_cashfree_order'
+const HOME_SCROLL_SESSION_KEY = 'pride_home_scroll_position'
 const CONTENT_PAGE_PATHS = {
   about: '/about-us',
   privacy: '/privacy-policy',
@@ -344,6 +345,9 @@ export default function UserApp({
   const [contentPage, setContentPage] = useState(null)
   const [likedIds, setLikedIds] = useState([])
   const likedIdsRef = useRef(likedIds)
+  const homeScrollPosition = useRef(
+    Number(getSessionItems(HOME_SCROLL_SESSION_KEY, 0)) || 0,
+  )
   const [selectedProduct, setSelectedProduct] = useState(null)
   const [productRouteStatus, setProductRouteStatus] = useState(() =>
     parsePublicPath(window.location.pathname)?.type === 'product'
@@ -843,6 +847,14 @@ export default function UserApp({
       if (window.location.pathname === '/') {
         setAccountSection(null)
         setContentPage(null)
+        if (shouldResetScroll) {
+          const savedHomeScroll = homeScrollPosition.current
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.scrollTo({ top: savedHomeScroll, behavior: 'auto' })
+            })
+          })
+        }
       }
     }
     handleHistoryBack()
@@ -1107,6 +1119,15 @@ export default function UserApp({
     setAccountSection(null)
   }
 
+  const rememberHomeScrollPosition = () => {
+    if (window.location.pathname !== '/') return
+    homeScrollPosition.current = Math.max(window.scrollY, 0)
+    sessionStorage.setItem(
+      HOME_SCROLL_SESSION_KEY,
+      JSON.stringify(homeScrollPosition.current),
+    )
+  }
+
   const navigateHome = () => {
     resetToStorefront()
     setQuery('')
@@ -1122,6 +1143,7 @@ export default function UserApp({
   const navigateToContentPage = (page) => {
     const pagePath = CONTENT_PAGE_PATHS[page]
     if (!pagePath) return
+    rememberHomeScrollPosition()
     if (window.location.pathname !== pagePath) {
       window.history.pushState(
         { prideContentPage: page, prideContentPageReturn: true },
@@ -1152,6 +1174,7 @@ export default function UserApp({
   }
 
   const navigateToProducts = (nextCategory = 'All', nextQuery = '') => {
+    rememberHomeScrollPosition()
     const productsPath = createProductsPath(nextCategory, nextQuery)
     if (!productsOpen) {
       productsReturnCatalog.current = { query, category }
@@ -1189,6 +1212,7 @@ export default function UserApp({
   const navigateToCategory = (selectedCategory) => {
     const nextCategory = selectedCategory?.name || String(selectedCategory || '')
     if (!nextCategory) return
+    rememberHomeScrollPosition()
     const categoryRoute = selectedCategory?.id
       ? taxonomyRoutes.categories.find((item) => String(item.id) === String(selectedCategory.id))
       : taxonomyRoutes.categories.find((item) => item.name.trim().toLowerCase() === nextCategory.trim().toLowerCase())
@@ -1225,6 +1249,7 @@ export default function UserApp({
   }
 
   const navigateToCategories = () => {
+    rememberHomeScrollPosition()
     if (window.location.pathname !== '/categories') {
       window.history.pushState(
         { prideCategories: true, prideCategoriesReturn: true },
@@ -1437,6 +1462,7 @@ export default function UserApp({
   }
 
   const navigateToProduct = (product) => {
+    rememberHomeScrollPosition()
     if (!productHistoryActive.current)
       productReturnSection.current = accountSection
     productHistoryActive.current = true
@@ -1516,6 +1542,7 @@ export default function UserApp({
       return false
     }
 
+    rememberHomeScrollPosition()
     sessionStorage.removeItem(INTENDED_ROUTE_SESSION_KEY)
     const historyMethod = replace ? 'replaceState' : 'pushState'
     if (window.location.pathname !== route.path) {
@@ -2285,6 +2312,15 @@ export default function UserApp({
     !liveSelectedProduct &&
     !productsLoading &&
     (productsError || productRouteStatus === 'error')
+  const homepageOpen =
+    !isProductRoute &&
+    !liveSelectedProduct &&
+    !ContentPage &&
+    !productsOpen &&
+    !categoriesOpen &&
+    !checkoutOpen &&
+    !successfulOrder &&
+    !accountSection
 
   useEffect(() => {
     const destinationReady = isProductRoute
@@ -2297,7 +2333,7 @@ export default function UserApp({
 
   return (
     <div className="customer-shell min-h-screen overflow-x-clip bg-[#f7f8f5] pb-[calc(5rem+env(safe-area-inset-bottom))] sm:pb-16 lg:pb-0">
-      {!isProductRoute && !liveSelectedProduct && !ContentPage && !productsOpen && !categoriesOpen && !checkoutOpen && !successfulOrder && !accountSection && <HomeSeo />}
+      {homepageOpen && <HomeSeo />}
       {!isProductRoute && categoriesOpen && <CategoriesSeo />}
       {isProductRoute && liveSelectedProduct && <ProductSeo product={liveSelectedProduct} />}
       {isProductRoute && publicProductNotFound && <ProductSeo product={null} notFound />}
@@ -2342,6 +2378,36 @@ export default function UserApp({
         }
       >
       <main>
+        <div hidden={!homepageOpen} aria-hidden={!homepageOpen || undefined}>
+          <HomeScrollReveal>
+            <HeroSection
+              banner={marketingSettings?.homeBanner}
+              onShopNow={() =>
+                document
+                  .getElementById('catalog')
+                  ?.scrollIntoView({ behavior: 'smooth' })
+              }
+            />
+            <CategoryStrip
+              categories={categories}
+              products={products}
+              promotions={marketingSettings?.categoryPromotions}
+              onSelect={navigateToCategory}
+              onViewAll={navigateToCategories}
+            />
+            <HomepageProductSections
+              products={products}
+              initialLoading={productsLoading && products.length === 0}
+              categories={categories}
+              featuredProductIds={marketingSettings?.featuredProductIds || []}
+              likedIds={user ? likedIds : []}
+              onLike={handleLike}
+              onAdd={handleAdd}
+              onBuyNow={handleBuyNow}
+              onView={navigateToProduct}
+            />
+          </HomeScrollReveal>
+        </div>
         {publicProductPending ? (
           <section className="grid min-h-[55vh] place-items-center px-6 text-center" aria-live="polite" aria-busy="true">
             <div>
@@ -2491,35 +2557,7 @@ export default function UserApp({
             onAdd={handleAdd}
             onBuyNow={handleBuyNow}
           />
-        ) : (
-          <HomeScrollReveal>
-            <HeroSection
-              banner={marketingSettings?.homeBanner}
-              onShopNow={() =>
-                document
-                  .getElementById('catalog')
-                  ?.scrollIntoView({ behavior: 'smooth' })
-              }
-            />
-            <CategoryStrip
-              categories={categories}
-              products={products}
-              promotions={marketingSettings?.categoryPromotions}
-              onSelect={navigateToCategory}
-              onViewAll={navigateToCategories}
-            />
-            <HomepageProductSections
-              products={products}
-              categories={categories}
-              featuredProductIds={marketingSettings?.featuredProductIds || []}
-              likedIds={user ? likedIds : []}
-              onLike={handleLike}
-              onAdd={handleAdd}
-              onBuyNow={handleBuyNow}
-              onView={navigateToProduct}
-            />
-          </HomeScrollReveal>
-        )}
+        ) : null}
       </main>
       </Suspense>
       {!checkoutOpen && (

@@ -41,6 +41,8 @@ import {
   getProductMinimumOrderQuantity,
 } from '../../../utils/productMoq'
 
+const productViewSelections = new Map()
+
 function TechnicalSpecificationsSection({ specifications }) {
   const [mobileExpanded, setMobileExpanded] = useState(false)
 
@@ -109,19 +111,31 @@ function TechnicalSpecificationsSection({ specifications }) {
 }
 
 export default function ProductDetailsPage({ product, relatedProducts = [], deliveryAddress, likedIds = [], reviews, onBack, onLike, onAdd, onBuyNow, onViewProduct, onViewAllReviews }) {
+  const cachedSelection = productViewSelections.get(String(product.id))
   useEffect(() => {
     window.scrollTo(0, 0)
   }, [])
 
-  const [activeImageIndex, setActiveImageIndex] = useState(0)
+  const [activeImageIndex, setActiveImageIndex] = useState(
+    () => cachedSelection?.activeImageIndex || 0,
+  )
   const [quantity, setQuantity] = useState(() =>
     getProductMinimumOrderQuantity(product),
   )
-  const [selectedVariantId, setSelectedVariantId] = useState('')
+  const [selectedVariantId, setSelectedVariantId] = useState(
+    () => cachedSelection?.selectedVariantId || '',
+  )
   const [showBulkPopover, setShowBulkPopover] = useState(false)
   const [bulkTierError, setBulkTierError] = useState(null)
   const [mobileDescriptionExpanded, setMobileDescriptionExpanded] = useState(false)
   const popoverRef = useRef(null)
+
+  useEffect(() => {
+    productViewSelections.set(String(product.id), {
+      activeImageIndex,
+      selectedVariantId,
+    })
+  }, [activeImageIndex, product.id, selectedVariantId])
 
   useEffect(() => {
     function handleClickOutside(event) {

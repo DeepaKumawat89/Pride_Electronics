@@ -22,6 +22,60 @@
   max-width: 100%;
 }
 
+@keyframes storefront-image-shimmer {
+  from { background-position: 180% 0; }
+  to { background-position: -180% 0; }
+}
+
+.storefront-image-shell {
+  display: block;
+  overflow: hidden;
+  background-color: #eef1eb;
+  background-image: linear-gradient(
+    105deg,
+    transparent 38%,
+    rgb(255 255 255 / 52%) 50%,
+    transparent 62%
+  );
+  background-size: 220% 100%;
+}
+
+.storefront-image-shell.is-loading {
+  animation: storefront-image-shimmer 1.4s ease-in-out infinite;
+}
+
+.storefront-image-content {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  object-fit: inherit;
+  object-position: inherit;
+  opacity: 0;
+  filter: blur(7px);
+  transform: scale(1.015);
+  transition: opacity 280ms ease, filter 360ms ease, transform 360ms ease;
+}
+
+.storefront-image-shell.is-loaded {
+  animation: none;
+  background-image: none;
+}
+
+.storefront-image-shell.is-loaded > .storefront-image-content {
+  opacity: 1;
+  filter: blur(0);
+  transform: scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .storefront-image-shell,
+  .storefront-image-content {
+    animation: none;
+    transition: none;
+  }
+}
+
 .customer-shell :where(input, select, textarea) {
   max-width: 100%;
 }
