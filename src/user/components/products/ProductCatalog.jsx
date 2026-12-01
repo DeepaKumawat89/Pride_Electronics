@@ -35,6 +35,30 @@ const sortOptions = [
   { value: 'popular', label: 'Most popular' },
 ]
 
+const PRODUCT_SKELETON_COUNT = 6
+
+function ProductCardSkeletons() {
+  return (
+    <div
+      className="storefront-product-grid mt-7 grid grid-cols-2 gap-x-3 gap-y-9 sm:gap-x-5 xl:grid-cols-3"
+      aria-label="Loading products"
+      aria-busy="true"
+    >
+      {Array.from({ length: PRODUCT_SKELETON_COUNT }, (_, index) => (
+        <div key={index} className="min-w-0" aria-hidden="true">
+          <div className="storefront-skeleton aspect-[1/0.9] rounded-[26px]" />
+          <div className="px-1 pt-4">
+            <div className="storefront-skeleton h-2.5 w-2/5 rounded-full" />
+            <div className="storefront-skeleton mt-3 h-4 w-4/5 rounded-full" />
+            <div className="storefront-skeleton mt-2 h-4 w-3/5 rounded-full" />
+            <div className="storefront-skeleton mt-4 h-4 w-2/5 rounded-full" />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export default function ProductCatalog({
   products,
   allProducts = products,
@@ -190,6 +214,8 @@ export default function ProductCatalog({
     pagination.key === paginationKey ? pagination.count : initialVisibleCount
   const renderedProducts = availableProducts.slice(0, visibleCount)
   const hasMoreProducts = renderedProducts.length < availableProducts.length
+  const showInitialSkeletons = loading && allProducts.length === 0
+  const showUnavailableError = Boolean(error) && allProducts.length === 0
 
   const showFeatureCards =
     showPromotions && activeCategory === 'All' && availableProducts.length > 4
@@ -435,14 +461,9 @@ export default function ProductCatalog({
             </div>
           </div>
 
-      {loading ? (
-        <div className="py-10 sm:py-14" aria-live="polite" aria-busy="true">
-          <div className="rounded-3xl border border-slate-200 bg-white px-6 py-12 text-center shadow-sm">
-            <span className="mx-auto block size-9 animate-spin rounded-full border-4 border-[#75916f]/25 border-t-[#536a50]" />
-            <p className="mt-4 text-sm font-extrabold text-slate-800">Loading products…</p>
-          </div>
-        </div>
-      ) : error ? (
+      {showInitialSkeletons ? (
+        <ProductCardSkeletons />
+      ) : showUnavailableError ? (
         <div className="py-10 sm:py-14" role="alert">
           <div className="rounded-3xl border border-amber-200 bg-amber-50 px-6 py-10 text-center">
             <p className="text-lg font-extrabold text-slate-800">Products are temporarily unavailable</p>

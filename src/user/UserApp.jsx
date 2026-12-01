@@ -6,6 +6,8 @@ import HeroSection from './components/home/HeroSection'
 import CategoryStrip from './components/home/CategoryStrip'
 import HomeScrollReveal from './components/home/HomeScrollReveal'
 import HomepageProductSections from './components/home/HomepageProductSections'
+import AllCategoriesPage from './components/categories/AllCategoriesPage'
+import ProductsPage from './components/products/ProductsPage'
 import ProductSeo from './components/seo/ProductSeo'
 import HomeSeo from './components/seo/HomeSeo'
 import CatalogSeo from './components/seo/CatalogSeo'
@@ -72,10 +74,8 @@ import { getProductPath, slugify } from '../utils/slugify'
 import { buildTaxonomyRoutes } from '../utils/catalogRoutes'
 import { getProductBySlugOrId } from '../firebase/products'
 
-const AllCategoriesPage = lazy(() => import('./components/categories/AllCategoriesPage'))
 const ProductDetailsPage = lazy(() => import('./components/products/ProductDetailsPage'))
 const ProductReviewsPage = lazy(() => import('./components/products/ProductReviewsPage'))
-const ProductsPage = lazy(() => import('./components/products/ProductsPage'))
 const AboutUs = lazy(() => import('./components/pages/AboutUs'))
 const ContactUs = lazy(() => import('./components/pages/ContactUs'))
 const PrivacyPolicy = lazy(() => import('./components/pages/PrivacyPolicy'))
@@ -307,6 +307,7 @@ function getSessionItems(key, fallback) {
 export default function UserApp({
   products = [],
   productsLoading = false,
+  categoriesLoading = false,
   productsError = '',
   onRetryProducts,
   coupons = [],
@@ -2525,6 +2526,7 @@ export default function UserApp({
           <AllCategoriesPage
             categories={categories}
             products={products}
+            loading={productsLoading || categoriesLoading}
             onBack={closeCategories}
             onSelect={navigateToCategory}
           />

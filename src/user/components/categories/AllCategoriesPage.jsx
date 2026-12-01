@@ -3,9 +3,37 @@ import { useMemo, useState } from 'react'
 import { productBelongsToCategory } from '../../../utils/catalogTaxonomy'
 import CategoryTile from './CategoryTile'
 
+const CATEGORY_SKELETON_COUNT = 10
+
+function CategoryCardSkeletons() {
+  return (
+    <div
+      className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5"
+      aria-label="Loading categories"
+      aria-busy="true"
+    >
+      {Array.from({ length: CATEGORY_SKELETON_COUNT }, (_, index) => (
+        <div
+          key={index}
+          className="min-h-36 rounded-[24px] border border-white/80 bg-white p-4 shadow-sm sm:min-h-40 sm:p-5"
+          aria-hidden="true"
+        >
+          <div className="storefront-skeleton size-12 rounded-2xl" />
+          <div className="mt-5">
+            <div className="storefront-skeleton h-4 w-4/5 rounded-full" />
+            <div className="storefront-skeleton mt-2.5 h-2.5 w-2/5 rounded-full" />
+            <div className="storefront-skeleton mt-5 h-2.5 w-1/2 rounded-full" />
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 export default function AllCategoriesPage({
   categories = [],
   products = [],
+  loading = false,
   onBack,
   onSelect,
 }) {
@@ -35,6 +63,8 @@ export default function AllCategoriesPage({
         .includes(normalizedQuery),
     )
   }, [activeCategories, query])
+  const showInitialSkeletons =
+    loading && (!activeCategories.length || !products.length)
 
   return (
     <div className="min-h-[70vh] bg-[#f7f8f5]">
@@ -96,11 +126,20 @@ export default function AllCategoriesPage({
             </h2>
           </div>
           <span className="shrink-0 rounded-full bg-white px-3 py-2 text-[9px] font-extrabold text-slate-500 shadow-sm">
-            {visibleCategories.length} of {activeCategories.length}
+            {showInitialSkeletons ? (
+              <span
+                className="storefront-skeleton block h-2.5 w-14 rounded-full"
+                aria-label="Loading category count"
+              />
+            ) : (
+              <>{visibleCategories.length} of {activeCategories.length}</>
+            )}
           </span>
         </div>
 
-        {visibleCategories.length ? (
+        {showInitialSkeletons ? (
+          <CategoryCardSkeletons />
+        ) : visibleCategories.length ? (
           <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 lg:grid-cols-4 xl:grid-cols-5">
             {visibleCategories.map((category) => (
               <CategoryTile

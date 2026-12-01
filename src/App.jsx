@@ -1381,6 +1381,7 @@ function App() {
           <UserApp
             products={storefrontProducts}
             productsLoading={productsLoading}
+            categoriesLoading={invoiceSettingsLoading}
             productsError={productsError}
             onRetryProducts={() => {
               setProductsLoading(true)

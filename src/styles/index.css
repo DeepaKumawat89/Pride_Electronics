@@ -44,6 +44,18 @@
   animation: storefront-image-shimmer 1.4s ease-in-out infinite;
 }
 
+.storefront-skeleton {
+  background-color: #eef1eb;
+  background-image: linear-gradient(
+    105deg,
+    transparent 38%,
+    rgb(255 255 255 / 58%) 50%,
+    transparent 62%
+  );
+  background-size: 220% 100%;
+  animation: storefront-image-shimmer 1.4s ease-in-out infinite;
+}
+
 .storefront-image-content {
   display: block;
   width: 100%;
@@ -70,7 +82,8 @@
 
 @media (prefers-reduced-motion: reduce) {
   .storefront-image-shell,
-  .storefront-image-content {
+  .storefront-image-content,
+  .storefront-skeleton {
     animation: none;
     transition: none;
   }
