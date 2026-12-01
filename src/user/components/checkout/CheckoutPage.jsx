@@ -586,6 +586,10 @@ export default function CheckoutPage({
     try {
       const result = await onPlaceOrder(selectedCheckout)
       if (result?.keepCheckoutOpen) {
+        if (result.restartCheckout) {
+          checkoutRequestId.current = createCheckoutRequestId()
+          setOrderConfirmationAttempt(null)
+        }
         setPaymentError(result.message || 'Cashfree is still confirming this payment. Check its status shortly.')
         paymentInFlight.current = false
         setPaying(false)

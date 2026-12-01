@@ -85,13 +85,16 @@ export async function runCashfreeCheckout({
   await onOrderCreated?.(savedOrder)
 
   let checkoutError = null
+  let checkoutClosed = false
   if (created?.paymentSessionId) {
     try {
       await openCheckout(created.paymentSessionId)
+      checkoutClosed = true
     } catch (error) {
       // A checkout close or lost browser response is ambiguous; always ask the
       // authenticated server to reconcile the provider state before deciding.
       checkoutError = error
+      checkoutClosed = true
     }
   } else {
     checkoutError = new Error('Cashfree did not return a payment session.')
@@ -101,7 +104,7 @@ export async function runCashfreeCheckout({
   let verification = null
   try {
     verification = await withTimeout(
-      () => verifyPayment(savedOrder.id),
+      () => verifyPayment(savedOrder.id, { abandon: checkoutClosed }),
       verificationTimeoutMs,
       'Payment status check timed out. Your payment is not confirmed yet; check again shortly.',
     )

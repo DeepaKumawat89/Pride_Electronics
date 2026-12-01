@@ -27,6 +27,7 @@ const {
   ORDER_REQUEST_PATTERN,
 } = require('../shared/core')
 const { couponReservationReferenceForOrder } = require('../payments/coupon-reservations')
+const { resolveAbandonedCashfreeOrder } = require('../payments/cashfree-abandonment')
 
 async function placeOrderHandler(request) {
   const allowDisabledCustomer = request.allowDisabledCustomer === true
@@ -67,6 +68,38 @@ async function placeOrderHandler(request) {
   const orderReference = db.doc(`orders/${uid}_${requestId}`)
   const now = new Date().toISOString()
   const reservationDeadline = new Date(Date.parse(now) + 2 * 60 * 60 * 1000).toISOString()
+
+  const pendingOrders = await db.collection('orders')
+    .where('userId', '==', uid)
+    .where('status', '==', 'Pending')
+    .limit(10)
+    .get()
+  for (const pendingDocument of pendingOrders.docs) {
+    if (pendingDocument.id === orderReference.id) continue
+    const pendingOrder = pendingDocument.data()
+    if (
+      pendingOrder.paymentMethod !== 'Cashfree' ||
+      (String(pendingOrder.paymentStatus || '').toLowerCase() !== 'pending' &&
+        pendingOrder.inventoryState !== 'reserved')
+    ) continue
+    try {
+      await resolveAbandonedCashfreeOrder({
+        orderReference: pendingDocument.ref,
+        order: pendingOrder,
+        expectedUserId: uid,
+        terminateActive: true,
+      })
+    } catch (error) {
+      console.error('Pending Cashfree order could not be reconciled before checkout', {
+        orderId: pendingDocument.id,
+        message: error.message,
+      })
+      throw new HttpsError(
+        'unavailable',
+        'A previous Cashfree payment could not be verified safely. Try checkout again shortly.',
+      )
+    }
+  }
 
   const savedOrder = await db.runTransaction(async (transaction) => {
     const existingOrder = await transaction.get(orderReference)

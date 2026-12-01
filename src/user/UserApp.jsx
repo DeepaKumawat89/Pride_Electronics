@@ -2121,18 +2121,23 @@ export default function UserApp({
       notify(message)
       return { ...savedOrder, keepCheckoutOpen: true, message }
     }
-          if (paymentAttempt.outcome === 'failed') {
-        const message =
-          'Payment was not completed. Check payment status before retrying.'
+    if (paymentAttempt.outcome === 'failed') {
+      const safelyCancelled =
+        String(savedOrder.status || '').toLowerCase() === 'cancelled' &&
+        savedOrder.inventoryState === 'released'
+      const message = safelyCancelled
+        ? 'Payment was not completed. The unpaid order was cancelled safely; you can try checkout again.'
+        : 'Payment was not completed. Cashfree is still confirming whether this order can be retried.'
 
-        notify(message)
+      notify(message)
 
-        return {
-          ...savedOrder,
-          keepCheckoutOpen: true,
-          message,
-        }
+      return {
+        ...savedOrder,
+        keepCheckoutOpen: true,
+        restartCheckout: safelyCancelled,
+        message,
       }
+    }
     sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
     orderSuccessHistoryActive.current = true
     window.history.replaceState(

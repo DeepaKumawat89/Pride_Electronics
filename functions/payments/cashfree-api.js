@@ -26,6 +26,42 @@ async function getCashfreePayments(providerOrderId, credentials) {
   return result
 }
 
+async function getCashfreeOrder(providerOrderId, credentials) {
+  const response = await fetch(
+    `${CASHFREE_API}/orders/${encodeURIComponent(providerOrderId)}`,
+    { method: 'GET', headers: cashfreeHeaders(credentials) },
+  )
+  const result = await response.json().catch(() => null)
+  if (!response.ok || !result || typeof result !== 'object') {
+    console.error('Cashfree order lookup failed', {
+      status: response.status,
+      providerOrderId,
+    })
+    throw new Error('Cashfree order status could not be verified.')
+  }
+  return result
+}
+
+async function terminateCashfreeOrder(providerOrderId, credentials) {
+  const response = await fetch(
+    `${CASHFREE_API}/orders/${encodeURIComponent(providerOrderId)}`,
+    {
+      method: 'PATCH',
+      headers: cashfreeHeaders(credentials),
+      body: JSON.stringify({ order_status: 'TERMINATED' }),
+    },
+  )
+  const result = await response.json().catch(() => null)
+  if (!response.ok || !result || typeof result !== 'object') {
+    console.error('Cashfree order termination failed', {
+      status: response.status,
+      providerOrderId,
+    })
+    throw new Error('Cashfree could not safely close the abandoned payment order.')
+  }
+  return result
+}
+
 async function getCashfreeRefund(providerOrderId, refundId, credentials) {
   const response = await fetch(
     `${CASHFREE_API}/orders/${encodeURIComponent(providerOrderId)}/refunds/${encodeURIComponent(refundId)}`,
@@ -68,7 +104,9 @@ module.exports = {
   CASHFREE_API,
   CASHFREE_API_VERSION,
   cashfreeHeaders,
+  getCashfreeOrder,
   getCashfreePayments,
+  terminateCashfreeOrder,
   getCashfreeRefund,
   createCashfreeRefund,
 }

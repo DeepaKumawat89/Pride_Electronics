@@ -54,9 +54,9 @@ export async function placeCustomerOrder(order) {
   }
 }
 
-export async function verifyCustomerCashfreePayment(orderId) {
+export async function verifyCustomerCashfreePayment(orderId, { abandon = false } = {}) {
   try {
-    const result = await verifyCashfreePaymentGateway({ orderId })
+    const result = await verifyCashfreePaymentGateway({ orderId, abandon })
     return result.data
   } catch (error) {
     throw messageFor(error, 'Unable to verify the payment yet. Please try again.')

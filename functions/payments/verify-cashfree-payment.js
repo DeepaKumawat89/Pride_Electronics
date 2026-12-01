@@ -8,9 +8,7 @@ const {
   cashfreeClientId,
   cashfreeClientSecret,
 } = require('./cashfree-secrets')
-const { getCashfreePayments } = require('./cashfree-api')
-const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
-const { cashfreePaymentsForReconciliation } = require('./payment-resolution')
+const { resolveAbandonedCashfreeOrder } = require('./cashfree-abandonment')
 
 async function verifyCashfreePaymentHandler(request) {
   const uid = await requireActiveCustomer(request)
@@ -27,26 +25,18 @@ async function verifyCashfreePaymentHandler(request) {
   if (order.paymentMethod !== 'Cashfree' || !order.cashfreeOrderId) {
     throw new HttpsError('failed-precondition', 'This order has no Cashfree payment.')
   }
-  const payments = await getCashfreePayments(order.cashfreeOrderId, {
-    cashfreeClientId,
-    cashfreeClientSecret,
+  const result = await resolveAbandonedCashfreeOrder({
+    orderReference,
+    order,
+    expectedUserId: uid,
+    terminateActive: request.data?.abandon === true,
   })
-  if (!payments.length) return { order: { ...order, id: orderDocument.id }, verified: false }
-  let verified = false
-  for (const payment of cashfreePaymentsForReconciliation(payments)) {
-    const status = String(payment.payment_status || '').toUpperCase()
-    if (!['SUCCESS', 'FAILED', 'PENDING', 'USER_DROPPED', 'CANCELLED'].includes(status)) continue
-    await reconcileVerifiedCashfreePayment({
-      orderReference,
-      providerOrderId: order.cashfreeOrderId,
-      payment,
-    })
-    if (status === 'SUCCESS') verified = true
-  }
-  const latestOrder = await orderReference.get()
+  const latestOrder = result.order || { ...order, id: orderDocument.id }
   return {
-    order: { ...latestOrder.data(), id: latestOrder.id },
-    verified,
+    order: latestOrder,
+    verified: ['paid', 'successful', 'captured'].includes(
+      String(latestOrder.paymentStatus || '').toLowerCase(),
+    ),
   }
 }
 
