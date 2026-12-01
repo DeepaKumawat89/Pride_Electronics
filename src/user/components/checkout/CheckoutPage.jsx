@@ -58,15 +58,16 @@ const formatCheckoutCurrency = (value) =>
 
 const PORTER_NOTICE = 'Please book Porter yourself and pay the delivery charges directly to Porter. No delivery charges will be collected by Pride Circuit.'
 const OFFICE_PICKUP_ADDRESS = 'Office No. 237, 2nd Floor, XION Mall, Hinjawadi, Pune – 411057'
+const CHECKOUT_DELIVERY_IDS = new Set(['office_pickup', 'porter', 'standard_delivery'])
 
-const createDeliveryMethods = (shippingSettings, expressEligible) => [
+const createDeliveryMethods = (shippingSettings) => [
   {
-    id: 'office_pickup',
-    name: 'Collect From Office',
-    icon: Store,
-    description: `Ready within ${Number(shippingSettings.pickup?.processingHours || 12)} hours; collect after confirmation.`,
-    detail: `${shippingSettings.pickup?.address || OFFICE_PICKUP_ADDRESS}. ${shippingSettings.pickup?.schedule || 'Monday–Saturday, 10:00 AM–6:00 PM'}.`,
-    enabled: shippingSettings.pickup?.enabled !== false,
+    id: 'standard_delivery',
+    name: 'Standard Delivery',
+    icon: Truck,
+    description: `${shippingSettings.standardMinDays || 3}–${shippingSettings.standardMaxDays || 5} business days after dispatch.`,
+    detail: `₹${Number(shippingSettings.standardCharge ?? 80).toLocaleString('en-IN')} plus applicable GST.`,
+    enabled: shippingSettings.standardEnabled !== false,
   },
   {
     id: 'porter',
@@ -77,23 +78,12 @@ const createDeliveryMethods = (shippingSettings, expressEligible) => [
     enabled: shippingSettings.porter?.enabled !== false,
   },
   {
-    id: 'standard_delivery',
-    name: 'Standard Delivery',
-    icon: Truck,
-    description: `${shippingSettings.standardMinDays || 3}–${shippingSettings.standardMaxDays || 5} business days after dispatch.`,
-    detail: `₹${Number(shippingSettings.standardCharge ?? 80).toLocaleString('en-IN')} plus applicable GST.`,
-    enabled: shippingSettings.standardEnabled !== false,
-  },
-  {
-    id: 'delivery_express',
-    name: 'Delivery Express',
-    icon: Truck,
-    description: `${shippingSettings.expressMinDays || 1}–${shippingSettings.expressMaxDays || 2} business days after dispatch.`,
-    detail: expressEligible
-      ? `Pune address eligible. ₹${Number(shippingSettings.expressCharge ?? 100).toLocaleString('en-IN')} plus applicable GST.`
-      : 'Available only when the selected delivery city is Pune.',
-    enabled: shippingSettings.expressEnabled !== false,
-    disabled: !expressEligible,
+    id: 'office_pickup',
+    name: 'Collect From Office',
+    icon: Store,
+    description: `Ready within ${Number(shippingSettings.pickup?.processingHours || 12)} hours; collect after confirmation.`,
+    detail: `${shippingSettings.pickup?.address || OFFICE_PICKUP_ADDRESS}. ${shippingSettings.pickup?.schedule || 'Monday–Saturday, 10:00 AM–6:00 PM'}.`,
+    enabled: shippingSettings.pickup?.enabled !== false,
   },
 ]
 
@@ -184,6 +174,42 @@ const paymentNoticeClasses = {
   red: 'border-red-200 bg-red-50 text-red-800',
 }
 
+export function CheckoutPageSkeleton() {
+  return (
+    <div className="min-h-[calc(100dvh-8rem)] bg-[#f8faf7] text-slate-800" aria-live="polite" aria-busy="true">
+      <div className="mx-auto max-w-[960px] px-4 py-6 sm:px-6 sm:py-8">
+        <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
+          <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-700">
+            <ArrowLeft size={16} /> Back to Cart
+          </span>
+        </div>
+        <div className="mt-5">
+          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#397a4a]">Page 1 of 2</span>
+          <h1 className="mt-1 text-2xl font-black text-slate-900">Address &amp; GST Details</h1>
+        </div>
+        <div className="mt-6 space-y-6">
+          <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6">
+            <h2 className="text-base font-extrabold text-slate-900">Delivery Address</h2>
+            <div className="mt-5 grid gap-3 sm:grid-cols-2">
+              {[0, 1, 2, 3].map((item) => (
+                <div key={item} className="storefront-skeleton h-12 rounded-xl" />
+              ))}
+            </div>
+          </section>
+          <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6">
+            <h2 className="text-base font-extrabold text-slate-900">Billing Address</h2>
+            <div className="storefront-skeleton mt-5 h-16 rounded-2xl" />
+          </section>
+          <section className="rounded-2xl border border-slate-200/80 bg-white p-5 shadow-sm sm:p-6">
+            <h2 className="text-base font-extrabold text-slate-900">GST Details</h2>
+            <div className="storefront-skeleton mt-5 h-12 rounded-xl" />
+          </section>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function CheckoutPage({
   items = [],
   initialCouponCode = '',
@@ -200,42 +226,46 @@ export default function CheckoutPage({
   checkoutMode = 'cart',
   shippingSettings = initialShippingSettings,
   taxSettings = initialInvoiceSettings.tax,
+  initialDraft = null,
+  onDraftChange,
 }) {
   useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [])
+    const top = Math.max(0, Number(initialDraft?.scrollPosition) || 0)
+    const frame = window.requestAnimationFrame(() => window.scrollTo(0, top))
+    return () => window.cancelAnimationFrame(frame)
+  }, [initialDraft?.scrollPosition])
 
   const checkoutRequestId = useRef(createCheckoutRequestId())
   const paymentInFlight = useRef(false)
   const [orderConfirmationAttempt, setOrderConfirmationAttempt] = useState(null)
 
   // 2 separate page view state ('address' = Page 1: Address & GST, 'summary' = Page 2: Order Summary)
-  const [activePage, setActivePage] = useState('address')
-  const [checkoutAddresses, setCheckoutAddresses] = useState(null)
+  const [activePage, setActivePage] = useState(initialDraft?.activePage === 'summary' ? 'summary' : 'address')
+  const [checkoutAddresses, setCheckoutAddresses] = useState(initialDraft?.checkoutAddresses || null)
 
   // Delivery Address State
   const defaultDeliveryAddress = savedAddresses.find((address) => address.isDefault) || savedAddresses[0]
-  const [deliveryAddressId, setDeliveryAddressId] = useState(defaultDeliveryAddress?.id || '')
-  const [useManualDeliveryAddress, setUseManualDeliveryAddress] = useState(savedAddresses.length === 0)
-  const [deliveryAddressForm, setDeliveryAddressForm] = useState(() => createCheckoutAddress(user))
+  const [deliveryAddressId, setDeliveryAddressId] = useState(initialDraft?.deliveryAddressId || defaultDeliveryAddress?.id || '')
+  const [useManualDeliveryAddress, setUseManualDeliveryAddress] = useState(initialDraft?.useManualDeliveryAddress ?? savedAddresses.length === 0)
+  const [deliveryAddressForm, setDeliveryAddressForm] = useState(() => createCheckoutAddress(user, initialDraft?.deliveryAddressForm))
   const [deliveryAddressError, setDeliveryAddressError] = useState('')
 
   // Billing Address State
-  const [billingSameAsDelivery, setBillingSameAsDelivery] = useState(true)
-  const [billingAddressId, setBillingAddressId] = useState(defaultDeliveryAddress?.id || '')
-  const [useManualBillingAddress, setUseManualBillingAddress] = useState(false)
-  const [billingAddressForm, setBillingAddressForm] = useState(() => createCheckoutAddress(user))
+  const [billingSameAsDelivery, setBillingSameAsDelivery] = useState(initialDraft?.billingSameAsDelivery ?? true)
+  const [billingAddressId, setBillingAddressId] = useState(initialDraft?.billingAddressId || defaultDeliveryAddress?.id || '')
+  const [useManualBillingAddress, setUseManualBillingAddress] = useState(Boolean(initialDraft?.useManualBillingAddress))
+  const [billingAddressForm, setBillingAddressForm] = useState(() => createCheckoutAddress(user, initialDraft?.billingAddressForm))
   const [billingAddressError, setBillingAddressError] = useState('')
 
   // Optional business tax identity. Billing and delivery remain independent,
   // which covers both bill-to/ship-to GST purchase variants.
   const [businessPurchase, setBusinessPurchase] = useState(
-    Boolean(taxSettings.gstEnabled && user?.gstDetails?.gstin),
+    initialDraft?.businessPurchase ?? Boolean(taxSettings.gstEnabled && user?.gstDetails?.gstin),
   )
   const [gstDetails, setGstDetails] = useState({
-    legalName: user?.gstDetails?.legalName || '',
-    tradeName: user?.gstDetails?.tradeName || '',
-    gstin: normalizeGstin(user?.gstDetails?.gstin),
+    legalName: initialDraft?.gstDetails?.legalName || user?.gstDetails?.legalName || '',
+    tradeName: initialDraft?.gstDetails?.tradeName || user?.gstDetails?.tradeName || '',
+    gstin: normalizeGstin(initialDraft?.gstDetails?.gstin || user?.gstDetails?.gstin),
   })
   const [gstDetailsError, setGstDetailsError] = useState('')
 
@@ -243,13 +273,60 @@ export default function CheckoutPage({
   const [page1Error, setPage1Error] = useState('')
 
   // Coupon & Payment State
-  const [coupon, setCoupon] = useState(initialCouponCode)
-  const [appliedCoupon, setAppliedCoupon] = useState(initialCouponCode)
-  const [couponAttempted, setCouponAttempted] = useState(Boolean(initialCouponCode))
+  const [coupon, setCoupon] = useState(initialDraft?.coupon ?? initialCouponCode)
+  const [appliedCoupon, setAppliedCoupon] = useState(initialDraft?.appliedCoupon ?? initialCouponCode)
+  const [couponAttempted, setCouponAttempted] = useState(initialDraft?.couponAttempted ?? Boolean(initialCouponCode))
   const [paymentError, setPaymentError] = useState('')
   const [paymentNotice, setPaymentNotice] = useState(null)
   const [paying, setPaying] = useState(false)
-  const [deliveryId, setDeliveryId] = useState('office_pickup')
+  const [deliveryId, setDeliveryId] = useState(
+    CHECKOUT_DELIVERY_IDS.has(initialDraft?.deliveryId)
+      ? initialDraft.deliveryId
+      : 'standard_delivery',
+  )
+
+  useEffect(() => {
+    onDraftChange?.({
+      activePage,
+      checkoutAddresses,
+      deliveryAddressId,
+      useManualDeliveryAddress,
+      deliveryAddressForm,
+      billingSameAsDelivery,
+      billingAddressId,
+      useManualBillingAddress,
+      billingAddressForm,
+      businessPurchase,
+      gstDetails,
+      coupon,
+      appliedCoupon,
+      couponAttempted,
+      deliveryId,
+    })
+  }, [
+    activePage, appliedCoupon, billingAddressForm, billingAddressId,
+    billingSameAsDelivery, businessPurchase, checkoutAddresses, coupon,
+    couponAttempted, deliveryAddressForm, deliveryAddressId, deliveryId,
+    gstDetails, onDraftChange, useManualBillingAddress,
+    useManualDeliveryAddress,
+  ])
+
+  useEffect(() => {
+    let frame = 0
+    const rememberScroll = () => {
+      if (frame) return
+      frame = window.requestAnimationFrame(() => {
+        frame = 0
+        onDraftChange?.({ scrollPosition: window.scrollY })
+      })
+    }
+    window.addEventListener('scroll', rememberScroll, { passive: true })
+    return () => {
+      window.removeEventListener('scroll', rememberScroll)
+      if (frame) window.cancelAnimationFrame(frame)
+      onDraftChange?.({ scrollPosition: window.scrollY })
+    }
+  }, [onDraftChange])
 
   const cashfreePaymentsEnabled = import.meta.env.VITE_CASHFREE_PAYMENTS_ENABLED === 'true'
   const primaryActionLabel = 'Pay Now'
@@ -258,17 +335,17 @@ export default function CheckoutPage({
   const selectedDeliveryAddress = useManualDeliveryAddress
     ? normalizeAddress(deliveryAddressForm)
     : (savedAddresses.find((address) => address.id === deliveryAddressId) || defaultDeliveryAddress)
-  const expressEligible = String(selectedDeliveryAddress?.city || '').trim().toLowerCase() === 'pune'
   const deliveryMethods = useMemo(
-    () => createDeliveryMethods(shippingSettings, expressEligible)
+    () => createDeliveryMethods(shippingSettings)
       .filter((method) => method.enabled),
-    [expressEligible, shippingSettings],
+    [shippingSettings],
   )
 
   useEffect(() => {
     const selectedMethod = deliveryMethods.find((method) => method.id === deliveryId)
-    if (selectedMethod && !selectedMethod.disabled) return
-    const fallback = deliveryMethods.find((method) => !method.disabled)
+    if (selectedMethod) return
+    const fallback = deliveryMethods.find((method) => method.id === 'standard_delivery')
+      || deliveryMethods[0]
     if (fallback) setDeliveryId(fallback.id)
   }, [deliveryId, deliveryMethods])
 
@@ -321,26 +398,22 @@ export default function CheckoutPage({
   // Coupon handling
   const handleApplyCoupon = (codeToApply = coupon) => {
     const trimmed = String(codeToApply || '').trim().toUpperCase()
-    setAuthoritativePricing(null)
     setCoupon(trimmed)
     setAppliedCoupon(trimmed)
     setCouponAttempted(true)
   }
 
   const handleClearCoupon = () => {
-    setAuthoritativePricing(null)
     setCoupon('')
     setAppliedCoupon('')
     setCouponAttempted(false)
   }
 
   const updateCheckoutQuantity = (itemKey, delta) => {
-    setAuthoritativePricing(null)
     onUpdateQuantity?.(itemKey, delta)
   }
 
   const removeCheckoutItem = (itemKey) => {
-    setAuthoritativePricing(null)
     onRemoveItem?.(itemKey)
   }
 
@@ -475,11 +548,6 @@ export default function CheckoutPage({
       setPage1Error(MINIMUM_ORDER_MESSAGE)
       return
     }
-    if (deliveryId === 'delivery_express' && !expressEligible) {
-      setPage1Error('Express Delivery is available only for Pune delivery addresses.')
-      return
-    }
-
     // Capture immutable checkout addresses before Firebase account snapshots or
     // later form edits can change the saved-address collection beneath step 2.
     let checkoutDeliveryAddress = selectedDeliveryAddress
@@ -623,12 +691,8 @@ export default function CheckoutPage({
       delivery: {
         id: deliveryId,
         name: deliveryMethods.find((method) => method.id === deliveryId)?.name,
-        estimatedDate: ['standard_delivery', 'delivery_express'].includes(deliveryId)
-          ? createEstimatedDeliveryDate(
-              deliveryId === 'delivery_express'
-                ? Number(shippingSettings.expressMaxDays || 2)
-                : Number(shippingSettings.standardMaxDays || 5),
-            )
+        estimatedDate: deliveryId === 'standard_delivery'
+          ? createEstimatedDeliveryDate(Number(shippingSettings.standardMaxDays || 5))
           : 'To be coordinated',
         ...(deliveryId === 'office_pickup' ? { pickupAddress: OFFICE_PICKUP_ADDRESS } : {}),
         ...(deliveryId === 'porter' ? { instructions: PORTER_NOTICE } : {}),
@@ -1357,14 +1421,14 @@ export default function CheckoutPage({
                   <p className="text-[10px] text-slate-500">Choose how you would like to receive your order.</p>
                 </div>
               </div>
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {deliveryMethods.map((method) => {
                   const Icon = method.icon
                   const selected = deliveryId === method.id
                   return (
                     <label
                       key={method.id}
-                      className={`${method.disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer'} rounded-2xl border-2 p-4 transition ${selected ? 'border-[#397a4a] bg-[#f3f8f3] shadow-sm' : 'border-slate-100 bg-[#fafbfa] hover:border-slate-300'}`}
+                      className={`cursor-pointer rounded-2xl border-2 p-4 transition ${selected ? 'border-[#397a4a] bg-[#f3f8f3] shadow-sm' : 'border-slate-100 bg-[#fafbfa] hover:border-slate-300'}`}
                     >
                       <span className="flex items-start gap-3">
                         <input
@@ -1372,10 +1436,8 @@ export default function CheckoutPage({
                           name="delivery-method"
                           value={method.id}
                           checked={selected}
-                           disabled={method.disabled}
                           onChange={() => {
                             setDeliveryId(method.id)
-                            setAuthoritativePricing(null)
                             setPaymentError('')
                           }}
                           className="mt-1 size-4 border-slate-300 text-[#397a4a]"
@@ -1473,18 +1535,6 @@ export default function CheckoutPage({
 
             {/* Price Breakdown Card */}
             <section className="rounded-2xl bg-white p-5 shadow-sm border border-slate-200/80">
-              <div className="mb-5 border-b border-slate-100 pb-4">
-                <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#397a4a]">Payment method</span>
-                <div className="mt-3 rounded-xl border border-[#397a4a] bg-[#f2f8f2] p-3">
-                    <strong className="block text-xs font-extrabold text-slate-900">Pay securely with Cashfree</strong>
-                    <span className="mt-1 block text-[9px] font-semibold text-slate-500">Cards, UPI and net banking</span>
-                </div>
-                {!cashfreePaymentsEnabled && (
-                  <p className="mt-3 rounded-lg bg-amber-50 p-3 text-xs font-semibold leading-5 text-amber-800">
-                    Online payments are not available yet. Please check back later.
-                  </p>
-                )}
-              </div>
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#397a4a]">Price Breakdown</span>
                 <ShoppingBag size={18} className="text-slate-400" />

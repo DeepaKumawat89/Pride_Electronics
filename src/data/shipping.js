@@ -4,13 +4,8 @@ export const initialShippingSettings = {
   standardEnabled: true,
   standardCharge: 80,
   freeShippingThreshold: 0,
-  expressEnabled: true,
-  expressCharge: 100,
   standardMinDays: 3,
   standardMaxDays: 5,
-  expressMinDays: 1,
-  expressMaxDays: 2,
-  expressServiceCities: ['Pune'],
   porter: {
     enabled: true,
     bookedBy: 'customer',

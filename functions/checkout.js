@@ -12,7 +12,6 @@ const MINIMUM_ORDER_QUANTITIES = Object.freeze([1, 2, 5, 10, 20, 50, 100])
 const DELIVERY_METHOD_ALIASES = Object.freeze({
   'office-pickup': 'office_pickup',
   'standard-delivery': 'standard_delivery',
-  'delivery-express': 'delivery_express',
 })
 const PORTER_NOTICE = 'Please book Porter yourself and pay the delivery charges directly to Porter. No delivery charges will be collected by Pride Circuit.'
 const DEFAULT_PICKUP_ADDRESS = 'Office No. 237, 2nd Floor, XION Mall, Hinjawadi, Pune – 411057'
@@ -36,13 +35,7 @@ const deliveryConfigurationFor = (settings = {}) => ({
     enabled: settings.standardEnabled !== false,
     charge: nonNegativeMoney(settings.standardCharge, 80),
   },
-  delivery_express: {
-    name: 'Express Delivery',
-    enabled: settings.expressEnabled !== false,
-    charge: nonNegativeMoney(settings.expressCharge, 100),
-  },
 })
-const isPuneAddress = (address = {}) => normalizedText(address.city) === 'pune'
 const normalizedHsnCode = (value) => {
   const hsnCode = String(value || '').trim()
   return /^[0-9]{8}$/.test(hsnCode) ? hsnCode : ''
@@ -210,7 +203,6 @@ function calculateOrderQuote({
   taxSettings = {},
   deliveryId = '',
   supplyType = 'intra-state',
-  shippingAddress = {},
 }) {
   const normalizedSupplyType = supplyType === 'inter-state'
     ? 'inter-state'
@@ -369,11 +361,6 @@ function calculateOrderQuote({
     error.code = 'delivery-method-unavailable'
     throw error
   }
-  if (normalizedDeliveryId === 'delivery_express' && !isPuneAddress(shippingAddress)) {
-    const error = new Error('Express Delivery is available only for Pune delivery addresses.')
-    error.code = 'express-delivery-not-eligible'
-    throw error
-  }
   const shipping = deliveryMethod.charge
   const deliveryDetails = normalizedDeliveryId === 'office_pickup'
     ? {
@@ -386,13 +373,8 @@ function calculateOrderQuote({
       ? { instructions: PORTER_NOTICE, chargesCollectedByPrideCircuit: false }
       : {
           baseCharge: shipping,
-          estimatedMinDays: normalizedDeliveryId === 'delivery_express'
-            ? Math.max(1, Number(shippingSettings.expressMinDays || 1))
-            : Math.max(1, Number(shippingSettings.standardMinDays || 3)),
-          estimatedMaxDays: normalizedDeliveryId === 'delivery_express'
-            ? Math.max(1, Number(shippingSettings.expressMaxDays || 2))
-            : Math.max(1, Number(shippingSettings.standardMaxDays || 5)),
-          ...(normalizedDeliveryId === 'delivery_express' ? { serviceArea: 'Pune only' } : {}),
+          estimatedMinDays: Math.max(1, Number(shippingSettings.standardMinDays || 3)),
+          estimatedMaxDays: Math.max(1, Number(shippingSettings.standardMaxDays || 5)),
         }
   let allocatedDiscount = 0
   const quotedItems = items.map((item, index) => {

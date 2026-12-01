@@ -236,7 +236,6 @@ async function placeOrderHandler(request) {
         taxSettings,
         deliveryId: submittedOrder.deliveryId,
         supplyType: supplyTypeFor(taxSettings, shippingAddress),
-        shippingAddress,
       })
     } catch (error) {
       throw checkoutError(error)
@@ -428,7 +427,7 @@ async function placeOrderHandler(request) {
       gst: Number(quote.shippingTax || 0),
       address: quote.deliveryId === 'office_pickup'
         ? String(quote.deliveryDetails?.pickupAddress || '')
-        : ['standard_delivery', 'delivery_express'].includes(quote.deliveryId)
+        : quote.deliveryId === 'standard_delivery'
           ? cleanObject(shippingAddress)
           : null,
       instructions: quote.deliveryId === 'porter'

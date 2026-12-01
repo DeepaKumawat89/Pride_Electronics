@@ -8,6 +8,7 @@ import HomeScrollReveal from './components/home/HomeScrollReveal'
 import HomepageProductSections from './components/home/HomepageProductSections'
 import AllCategoriesPage from './components/categories/AllCategoriesPage'
 import ProductsPage from './components/products/ProductsPage'
+import CheckoutPage, { CheckoutPageSkeleton } from './components/checkout/CheckoutPage'
 import ProductSeo from './components/seo/ProductSeo'
 import HomeSeo from './components/seo/HomeSeo'
 import CatalogSeo from './components/seo/CatalogSeo'
@@ -35,6 +36,13 @@ import {
   getProtectedRoute,
 } from './utils/protectedRoutes'
 import { transitionAccountSession } from './utils/accountSession'
+import {
+  clearCheckoutSession,
+  readCheckoutDraft,
+  readCheckoutSelection,
+  writeCheckoutDraft,
+  writeCheckoutSelection,
+} from './utils/checkoutSession'
 import {
   getCashfreePaymentOutcome,
   recoverPendingCashfreePayments,
@@ -84,7 +92,6 @@ const ShippingAndDeliveryPolicy = lazy(() => import('./components/pages/Shipping
 const TermsAndConditions = lazy(() => import('./components/pages/TermsAndConditions'))
 const AuthModal = lazy(() => import('./components/auth/AuthModal'))
 const PasswordResetModal = lazy(() => import('./components/auth/PasswordResetModal'))
-const CheckoutPage = lazy(() => import('./components/checkout/CheckoutPage'))
 const OrderSuccessPage = lazy(() => import('./components/checkout/OrderSuccessPage'))
 const AccountPanel = lazy(() => import('./components/profile/AccountPanel'))
 const LogoutConfirmation = lazy(() =>
@@ -139,7 +146,6 @@ const LEGACY_PRODUCTS_HASH_PREFIX = '#products'
 const LEGACY_PRODUCT_REVIEWS_SUFFIX = '-reviews'
 const ORDER_SUCCESS_SESSION_KEY = 'pride_last_successful_order'
 const INTENDED_ROUTE_SESSION_KEY = 'pride_intended_protected_route'
-const CHECKOUT_SELECTION_SESSION_KEY = 'pride_checkout_selection'
 const PENDING_CASHFREE_ORDER_STORAGE_KEY = 'pride_pending_cashfree_order'
 const HOME_SCROLL_SESSION_KEY = 'pride_home_scroll_position'
 const CONTENT_PAGE_PATHS = {
@@ -358,12 +364,10 @@ export default function UserApp({
   const [reviewsOpen, setReviewsOpen] = useState(false)
   const [authOpen, setAuthOpen] = useState(false)
   const [authInitialMode, setAuthInitialMode] = useState('login')
-  const [checkoutOpen, setCheckoutOpen] = useState(false)
-  const [checkoutSelection, setCheckoutSelection] = useState(() =>
-    normalizeCheckoutSelection(
-      getSessionItems(CHECKOUT_SELECTION_SESSION_KEY, null),
-    ),
+  const [checkoutOpen, setCheckoutOpen] = useState(() =>
+    getProtectedRoute(window.location.pathname)?.page === 'checkout',
   )
+  const [checkoutSelection, setCheckoutSelection] = useState(null)
   const [checkoutCouponCode, setCheckoutCouponCode] = useState('')
   const [successfulOrder, setSuccessfulOrder] = useState(null)
   const [cashfreeRetrying, setCashfreeRetrying] = useState(false)
@@ -478,10 +482,16 @@ export default function UserApp({
     const latestOrder = localOrders.find((order) => order.id === successfulOrder.id)
     if (!latestOrder) return
     finalizePaidOrderLocallyRef.current?.(latestOrder)
+    if (['paid', 'successful', 'captured'].includes(
+      String(latestOrder.paymentStatus || '').toLowerCase(),
+    )) {
+      clearCheckoutSession(user?.uid)
+      setCheckoutSelection(null)
+    }
     if (JSON.stringify(latestOrder) === JSON.stringify(successfulOrder)) return
     setSuccessfulOrder(latestOrder)
     sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
-  }, [localOrders, successfulOrder])
+  }, [localOrders, successfulOrder, user?.uid])
 
   useEffect(() => {
     if (!user?.uid || !localOrders.length) return undefined
@@ -554,6 +564,7 @@ export default function UserApp({
   }
 
   const clearAuthenticatedState = useCallback(() => {
+    clearCheckoutSession(activeUserUid.current)
     accountHydrated.current = false
     accountSnapshot.current = ''
     clearTimeout(accountSaveTimer.current)
@@ -566,7 +577,6 @@ export default function UserApp({
     activeUserUid.current = null
     paymentRecoveryAttempts.current.clear()
     sessionStorage.removeItem(ORDER_SUCCESS_SESSION_KEY)
-    sessionStorage.removeItem(CHECKOUT_SELECTION_SESSION_KEY)
     setOrders([])
     setUserReturns([])
     setLikedIds([])
@@ -588,6 +598,26 @@ export default function UserApp({
     setAccountError('')
   }, [hydrateCart])
   const orders = localOrders
+
+  useEffect(() => {
+    if (!user?.uid) return
+    setCheckoutSelection((current) => {
+      if (current) {
+        writeCheckoutSelection(user.uid, current)
+        return current
+      }
+      return readCheckoutSelection(user.uid)
+    })
+  }, [user?.uid])
+
+  const checkoutDraft = useMemo(
+    () => readCheckoutDraft(user?.uid),
+    [checkoutOpen, user?.uid],
+  )
+  const persistCheckoutDraft = useCallback(
+    (draft) => writeCheckoutDraft(user?.uid, draft),
+    [user?.uid],
+  )
   const returnRequests = userReturns
   const customerEmail = user?.email || ''
   const customerCoupons = useMemo(
@@ -1587,8 +1617,6 @@ export default function UserApp({
   }
 
   const closeCheckout = () => {
-    sessionStorage.removeItem(CHECKOUT_SELECTION_SESSION_KEY)
-    setCheckoutSelection(null)
     if (
       window.location.pathname === CHECKOUT_PATH &&
       window.history.state?.prideProtectedReturn
@@ -1909,10 +1937,7 @@ export default function UserApp({
           return null
         }
         const nextSelection = { ...current, items: nextItems }
-        sessionStorage.setItem(
-          CHECKOUT_SELECTION_SESSION_KEY,
-          JSON.stringify(nextSelection),
-        )
+        writeCheckoutSelection(user?.uid, nextSelection)
         return nextSelection
       })
     } else {
@@ -1932,10 +1957,7 @@ export default function UserApp({
           return null
         }
         const nextSelection = { ...current, items: nextItems }
-        sessionStorage.setItem(
-          CHECKOUT_SELECTION_SESSION_KEY,
-          JSON.stringify(nextSelection),
-        )
+        writeCheckoutSelection(user?.uid, nextSelection)
         return nextSelection
       })
     } else {
@@ -2007,14 +2029,7 @@ export default function UserApp({
       return
     }
     setCheckoutSelection(normalizedSelection)
-    if (normalizedSelection) {
-      sessionStorage.setItem(
-        CHECKOUT_SELECTION_SESSION_KEY,
-        JSON.stringify(normalizedSelection),
-      )
-    } else {
-      sessionStorage.removeItem(CHECKOUT_SELECTION_SESSION_KEY)
-    }
+    writeCheckoutSelection(user?.uid, normalizedSelection)
     if (user) {
       navigateToCheckout()
       return
@@ -2165,7 +2180,7 @@ export default function UserApp({
     setSuccessfulOrder(savedOrder)
     setCheckoutOpen(false)
     setCheckoutSelection(null)
-    sessionStorage.removeItem(CHECKOUT_SELECTION_SESSION_KEY)
+    clearCheckoutSession(user?.uid)
     checkoutHistoryActive.current = false
     window.scrollTo({ top: 0, behavior: 'auto' })
     const orderDisplayId = getOrderDisplayId(savedOrder)
@@ -2319,6 +2334,7 @@ export default function UserApp({
     protectedAccountDataOpen &&
     (accountError || (catalogDataRequired ? productsError : ''))
   const requestedPublicRoute = parsePublicPath(window.location.pathname)
+  const requestedProtectedRoute = getProtectedRoute(window.location.pathname)
   const isProductRoute = requestedPublicRoute?.type === 'product'
   const publicProductPending =
     isProductRoute &&
@@ -2341,7 +2357,8 @@ export default function UserApp({
     !categoriesOpen &&
     !checkoutOpen &&
     !successfulOrder &&
-    !accountSection
+    !accountSection &&
+    !requestedProtectedRoute
 
   useEffect(() => {
     const destinationReady = isProductRoute
@@ -2453,6 +2470,9 @@ export default function UserApp({
             </div>
           </section>
         ) : protectedAuthPending || protectedDataPending ? (
+          requestedProtectedRoute?.page === 'checkout' ? (
+            <CheckoutPageSkeleton />
+          ) : (
           <section
             className="grid min-h-[55vh] place-items-center px-6 text-center"
             aria-live="polite"
@@ -2467,6 +2487,7 @@ export default function UserApp({
               </p>
             </div>
           </section>
+          )
         ) : protectedDataError ? (
           <section className="grid min-h-[55vh] place-items-center px-6 text-center">
             <div className="max-w-md rounded-[28px] bg-white p-8 shadow-sm">
@@ -2519,6 +2540,8 @@ export default function UserApp({
             shippingSettings={shippingSettings}
             taxSettings={invoiceSettings.tax}
             storeName={adminSettings.store.name}
+            initialDraft={checkoutDraft}
+            onDraftChange={persistCheckoutDraft}
           />
         ) : liveSelectedProduct && reviewsOpen ? (
           <ProductReviewsPage product={liveSelectedProduct} reviews={selectedProductReviews} onBack={closeReviews} />

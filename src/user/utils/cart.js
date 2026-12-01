@@ -278,14 +278,12 @@ export function calculateCartPricing(
     ...validatedCoupon,
     discount: roundMoney(validatedCoupon.discount),
   }
-  const normalizedDeliveryId = ['office_pickup', 'porter', 'standard_delivery', 'delivery_express'].includes(deliveryId)
+  const normalizedDeliveryId = ['office_pickup', 'porter', 'standard_delivery'].includes(deliveryId)
     ? deliveryId
     : 'office_pickup'
   const configuredShippingCharge = normalizedDeliveryId === 'standard_delivery'
     ? Number(shippingSettings.standardCharge ?? STANDARD_SHIPPING_CHARGE)
-    : normalizedDeliveryId === 'delivery_express'
-      ? Number(shippingSettings.expressCharge ?? 100)
-      : 0
+    : 0
   const shipping = Number.isFinite(configuredShippingCharge)
     ? roundMoney(Math.max(0, configuredShippingCharge))
     : 0
