@@ -2116,26 +2116,43 @@ export default function UserApp({
         : [savedOrder, ...current],
     )
     if (paymentAttempt.outcome === 'pending') {
-      const message = paymentAttempt.verificationError?.message ||
-        'Cashfree is still confirming this payment. The checkout remains open so you can check again shortly.'
-      notify(message)
-      return { ...savedOrder, keepCheckoutOpen: true, message }
+      const message = 'We could not confirm the payment yet. Please check its status before trying again.'
+      return {
+        ...savedOrder,
+        keepCheckoutOpen: true,
+        message,
+        notice: {
+          tone: 'blue',
+          heading: 'Payment verification in progress',
+          description: message,
+        },
+      }
     }
     if (paymentAttempt.outcome === 'failed') {
       const safelyCancelled =
         String(savedOrder.status || '').toLowerCase() === 'cancelled' &&
         savedOrder.inventoryState === 'released'
       const message = safelyCancelled
-        ? 'Payment was not completed. The unpaid order was cancelled safely; you can try checkout again.'
-        : 'Payment was not completed. Cashfree is still confirming whether this order can be retried.'
-
-      notify(message)
+        ? "You can try again whenever you're ready."
+        : 'We are still checking the payment status. Please wait before trying again.'
 
       return {
         ...savedOrder,
         keepCheckoutOpen: true,
         restartCheckout: safelyCancelled,
         message,
+        notice: safelyCancelled
+          ? {
+            tone: 'amber',
+            heading: 'Payment not completed',
+            description: "You can try again whenever you're ready.",
+            retrySafe: true,
+          }
+          : {
+            tone: 'blue',
+            heading: 'Payment verification in progress',
+            description: message,
+          },
       }
     }
     sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(savedOrder))
@@ -2153,13 +2170,11 @@ export default function UserApp({
     window.scrollTo({ top: 0, behavior: 'auto' })
     const orderDisplayId = getOrderDisplayId(savedOrder)
     if (paymentAttempt.outcome === 'paid') {
-      notify(`Payment for order ${orderDisplayId} was verified successfully`)
-    } else if (paymentAttempt.outcome === 'failed') {
-      notify(`Payment for order ${orderDisplayId} did not complete. Check its status before retrying.`)
+      notify(`Payment verified. Order ${orderDisplayId} is confirmed.`)
     } else if (paymentAttempt.outcome === 'refund_pending') {
-      notify(`Payment for order ${orderDisplayId} needs refund reconciliation. The order is not confirmed.`)
+      notify(`Refund for order ${orderDisplayId} is being processed.`)
     } else if (paymentAttempt.outcome === 'refund_action_required') {
-      notify(`Payment for order ${orderDisplayId} needs support review. The order is not confirmed.`)
+      notify(`Refund for order ${orderDisplayId} requires support review.`)
     }
     return savedOrder
   }
@@ -2208,7 +2223,7 @@ export default function UserApp({
       ))
       sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(verifiedOrder))
     } catch (error) {
-      notify(error.message || 'Payment status is still being confirmed.')
+      notify('We could not verify the payment status. Please try again shortly.')
     }
   }
 
@@ -2224,7 +2239,7 @@ export default function UserApp({
       ))
       sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
       if (getCashfreePaymentOutcome(latestOrder) !== 'failed') {
-        notify('Cashfree has not confirmed a failed attempt. Check the payment status again before retrying.')
+        notify('This payment is not ready to retry. Check its status again shortly.')
         return
       }
       await handlePlaceOrder({}, latestOrder)
@@ -2238,10 +2253,10 @@ export default function UserApp({
         ))
         sessionStorage.setItem(ORDER_SUCCESS_SESSION_KEY, JSON.stringify(latestOrder))
         notify(getCashfreePaymentOutcome(latestOrder) === 'paid'
-          ? 'Cashfree confirmed the payment. Your order status has been updated.'
-          : error.message || 'Payment status could not be verified. Try checking again shortly.')
+          ? 'Payment verified successfully. Your order is confirmed.'
+          : 'We could not verify the payment status. Please try again shortly.')
       } catch {
-        notify(error.message || 'Payment status could not be verified. Try checking again before retrying.')
+        notify('We could not verify the payment status. Please try again shortly.')
       }
     } finally {
       setCashfreeRetrying(false)

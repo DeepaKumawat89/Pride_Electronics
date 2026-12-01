@@ -5,6 +5,7 @@ import {
   Building2,
   Edit3,
   FileText,
+  Info,
   LockKeyhole,
   MapPin,
   Minus,
@@ -116,6 +117,73 @@ const createCheckoutAddress = (user, address = {}) => {
   }
 }
 
+const paymentNoticeForError = (error) => {
+  const code = String(error?.code || '').toLowerCase()
+  const message = String(error?.message || '').toLowerCase()
+  if (
+    message.includes('expired') ||
+    message.includes('cancelled') ||
+    message.includes('canceled')
+  ) {
+    return {
+      tone: 'amber',
+      heading: 'Payment not completed',
+      description: "You can try again whenever you're ready.",
+    }
+  }
+  if (message.includes('browser could not be verified')) {
+    return {
+      tone: 'red',
+      heading: 'Payment authentication failed',
+      description: 'Refresh the page and try again.',
+    }
+  }
+  if (
+    code.includes('unauthenticated') ||
+    message.includes('sign in') ||
+    message.includes('session expired')
+  ) {
+    return {
+      tone: 'red',
+      heading: 'Session expired',
+      description: 'Please sign in again to continue with your payment.',
+    }
+  }
+  if (
+    code.includes('unavailable') ||
+    code.includes('deadline') ||
+    message.includes('network') ||
+    message.includes('connection') ||
+    message.includes('timed out') ||
+    message.includes('confirm') ||
+    message.includes('verify')
+  ) {
+    return {
+      tone: 'blue',
+      heading: 'Payment verification in progress',
+      description: 'We could not confirm the payment yet. Please check its status before trying again.',
+    }
+  }
+  if (message.includes('cashfree') || message.includes('gateway')) {
+    return {
+      tone: 'red',
+      heading: 'Payment service unavailable',
+      description: 'The payment service is temporarily unavailable. Please try again shortly.',
+    }
+  }
+  return {
+    tone: 'red',
+    heading: 'Payment failed',
+    description: 'We could not complete your payment. Please check the payment status before trying again.',
+  }
+}
+
+const paymentNoticeClasses = {
+  amber: 'border-amber-200 bg-amber-50 text-amber-900',
+  blue: 'border-blue-200 bg-blue-50 text-blue-900',
+  red: 'border-red-200 bg-red-50 text-red-800',
+}
+
 export default function CheckoutPage({
   items = [],
   initialCouponCode = '',
@@ -179,11 +247,12 @@ export default function CheckoutPage({
   const [appliedCoupon, setAppliedCoupon] = useState(initialCouponCode)
   const [couponAttempted, setCouponAttempted] = useState(Boolean(initialCouponCode))
   const [paymentError, setPaymentError] = useState('')
+  const [paymentNotice, setPaymentNotice] = useState(null)
   const [paying, setPaying] = useState(false)
   const [deliveryId, setDeliveryId] = useState('office_pickup')
 
   const cashfreePaymentsEnabled = import.meta.env.VITE_CASHFREE_PAYMENTS_ENABLED === 'true'
-  const primaryActionLabel = orderConfirmationAttempt ? 'Confirm Order' : 'Pay securely'
+  const primaryActionLabel = 'Pay Now'
 
   // Active delivery address computation
   const selectedDeliveryAddress = useManualDeliveryAddress
@@ -487,6 +556,7 @@ export default function CheckoutPage({
     if (event) event.preventDefault()
     if (paymentInFlight.current) return
     setPaymentError('')
+    setPaymentNotice(null)
 
     const checkoutDeliveryAddress = checkoutAddresses?.delivery
     const checkoutBillingAddress = checkoutAddresses?.billing
@@ -517,9 +587,7 @@ export default function CheckoutPage({
         await onPlaceOrder(orderConfirmationAttempt)
       } catch (error) {
         setOrderConfirmationAttempt(orderConfirmationAttempt)
-        setPaymentError(
-          `${error.message || 'Order confirmation is temporarily unavailable.'} Retry confirmation; the same order will not be created twice.`,
-        )
+        setPaymentNotice(paymentNoticeForError(error))
         paymentInFlight.current = false
         setPaying(false)
       }
@@ -590,15 +658,17 @@ export default function CheckoutPage({
           checkoutRequestId.current = createCheckoutRequestId()
           setOrderConfirmationAttempt(null)
         }
-        setPaymentError(result.message || 'Cashfree is still confirming this payment. Check its status shortly.')
+        setPaymentNotice(result.notice || {
+          tone: 'blue',
+          heading: 'Payment verification in progress',
+          description: 'We could not confirm the payment yet. Please check its status before trying again.',
+        })
         paymentInFlight.current = false
         setPaying(false)
       }
     } catch (error) {
       setOrderConfirmationAttempt(selectedCheckout)
-      setPaymentError(
-        `${error.message || 'Unable to confirm the order.'} Retry confirmation; the same order will not be created twice.`,
-      )
+      setPaymentNotice(paymentNoticeForError(error))
       paymentInFlight.current = false
       setPaying(false)
     }
@@ -1455,6 +1525,31 @@ export default function CheckoutPage({
               </div>
 
               {/* Payment / Stock Errors */}
+              {paymentNotice && (
+                <div
+                  className={`mt-4 flex items-start gap-3 rounded-xl border p-3.5 ${paymentNoticeClasses[paymentNotice.tone] || paymentNoticeClasses.blue}`}
+                  role="status"
+                >
+                  {paymentNotice.tone === 'red' ? (
+                    <AlertCircle size={17} className="mt-0.5 shrink-0" />
+                  ) : (
+                    <Info size={17} className="mt-0.5 shrink-0" />
+                  )}
+                  <div>
+                    <strong className="block text-xs font-extrabold">
+                      {paymentNotice.heading}
+                    </strong>
+                    <p className="mt-1 text-xs font-medium leading-5 opacity-85">
+                      {paymentNotice.description}
+                    </p>
+                    {paymentNotice.retrySafe && (
+                      <p className="mt-1.5 text-[10px] font-bold">
+                        Select Pay Now when you are ready to try again.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
               {paymentError && (
                 <div className="mt-4 rounded-xl bg-red-50 p-3 text-xs font-bold leading-5 text-red-700 border border-red-200">
                   {paymentError}
@@ -1510,11 +1605,7 @@ export default function CheckoutPage({
                 className="mt-4 flex h-13 w-full items-center justify-center gap-2 rounded-full bg-[#253329] px-6 text-sm font-extrabold text-white shadow-md transition hover:bg-[#397a4a] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:shadow-none"
               >
                 <LockKeyhole size={16} />
-                {paying
-                  ? orderConfirmationAttempt
-                    ? 'Confirming Order…'
-                    : 'Opening secure checkout…'
-                  : `${primaryActionLabel} · ${formatCurrency(checkoutTotal)}`}
+                {primaryActionLabel}
               </button>
             </section>
 
