@@ -1,6 +1,7 @@
+import { RETURN_POLICY_VALUES } from './productReturnPolicy.js'
+
 const DECIMAL_INPUT_PATTERN = /^\d+(?:\.\d{1,2})?$/
 const HSN_CODE_PATTERN = /^\d{8}$/
-const RETURN_POLICY_TYPES = ['return', 'replacement', 'non-returnable']
 const MINIMUM_ORDER_QUANTITIES = [1, 2, 5, 10, 20, 50, 100]
 
 const cleanText = (value) => String(value ?? '').trim()
@@ -76,7 +77,7 @@ export function validateProductForCreate(product = {}) {
   const returnPolicy = product.returnPolicy
   if (returnPolicy && (
     typeof returnPolicy !== 'object' ||
-    !RETURN_POLICY_TYPES.includes(returnPolicy.type) ||
+    !RETURN_POLICY_VALUES.includes(returnPolicy.type) ||
     !cleanText(returnPolicy.conditions) ||
     cleanText(returnPolicy.conditions).length > 2000 ||
     !cleanText(returnPolicy.customerRights) ||

@@ -1,42 +1,124 @@
 import { useEffect, useState } from 'react'
-import { AlertCircle, CheckCircle2, LoaderCircle, Settings2, Wrench } from 'lucide-react'
-import { PageHeader } from '../components/ui/AdminUI'
+import {
+  AlertCircle,
+  CheckCircle2,
+  LoaderCircle,
+  RotateCcw,
+  Save,
+  Settings2,
+  Wrench,
+} from 'lucide-react'
+import {
+  PageHeader,
+  SettingsField,
+  settingsInputClass,
+} from '../components/ui/AdminUI'
+import {
+  normalizeReturnPolicyDefaults,
+  RETURN_POLICY_TYPES,
+} from '../../utils/productReturnPolicy'
+
+const POLICY_FIELDS = [
+  {
+    type: RETURN_POLICY_TYPES.RETURN,
+    label: 'Return',
+    description: 'Default conditions for products that can be returned.',
+  },
+  {
+    type: RETURN_POLICY_TYPES.REPLACEMENT,
+    label: 'Replacement',
+    description: 'Default conditions for replacement-only products.',
+  },
+  {
+    type: RETURN_POLICY_TYPES.NON_RETURNABLE,
+    label: 'No Return',
+    description: 'Default conditions for products that cannot be returned or replaced.',
+  },
+]
 
 export default function WebsiteSettingsPage({
   maintenanceEnabled = false,
   maintenanceLoading = false,
   maintenanceError = '',
   onUpdateMaintenance,
+  returnPolicyDefaults = {},
+  onUpdateReturnPolicyDefaults,
 }) {
-  const [saving, setSaving] = useState(false)
-  const [feedback, setFeedback] = useState({ tone: '', text: '' })
+  const [maintenanceSaving, setMaintenanceSaving] = useState(false)
+  const [maintenanceFeedback, setMaintenanceFeedback] = useState({
+    tone: '',
+    text: '',
+  })
+  const [policyForm, setPolicyForm] = useState(() =>
+    normalizeReturnPolicyDefaults(returnPolicyDefaults),
+  )
+  const [policySaving, setPolicySaving] = useState(false)
+  const [policyFeedback, setPolicyFeedback] = useState({ tone: '', text: '' })
 
   useEffect(() => {
     if (maintenanceError) {
-      setFeedback({ tone: 'error', text: maintenanceError })
+      setMaintenanceFeedback({ tone: 'error', text: maintenanceError })
     }
   }, [maintenanceError])
 
+  useEffect(() => {
+    setPolicyForm(normalizeReturnPolicyDefaults(returnPolicyDefaults))
+  }, [returnPolicyDefaults])
+
   const toggleMaintenance = async () => {
-    if (saving || maintenanceLoading || maintenanceError) return
+    if (maintenanceSaving || maintenanceLoading || maintenanceError) return
     const nextEnabled = !maintenanceEnabled
-    setSaving(true)
-    setFeedback({ tone: '', text: '' })
+    setMaintenanceSaving(true)
+    setMaintenanceFeedback({ tone: '', text: '' })
     try {
       await onUpdateMaintenance(nextEnabled)
-      setFeedback({
+      setMaintenanceFeedback({
         tone: 'success',
         text: nextEnabled
           ? 'Maintenance Mode is enabled. Customer-facing pages are now hidden.'
           : 'Maintenance Mode is disabled. The storefront is available normally.',
       })
     } catch (error) {
-      setFeedback({
+      setMaintenanceFeedback({
         tone: 'error',
         text: error?.message || 'Unable to update Maintenance Mode. Please try again.',
       })
     } finally {
-      setSaving(false)
+      setMaintenanceSaving(false)
+    }
+  }
+
+  const savePolicyDefaults = async () => {
+    const trimmedDefaults = Object.fromEntries(
+      POLICY_FIELDS.map(({ type }) => [type, String(policyForm[type] || '').trim()]),
+    )
+    const invalidField = POLICY_FIELDS.find(
+      ({ type }) => !trimmedDefaults[type] || trimmedDefaults[type].length > 2000,
+    )
+    if (invalidField) {
+      setPolicyFeedback({
+        tone: 'error',
+        text: `${invalidField.label} conditions are required and must be 2,000 characters or fewer.`,
+      })
+      return
+    }
+
+    setPolicySaving(true)
+    setPolicyFeedback({ tone: '', text: '' })
+    try {
+      const savedDefaults = await onUpdateReturnPolicyDefaults(trimmedDefaults)
+      setPolicyForm(normalizeReturnPolicyDefaults(savedDefaults || trimmedDefaults))
+      setPolicyFeedback({
+        tone: 'success',
+        text: 'Return and replacement policy defaults saved successfully.',
+      })
+    } catch (error) {
+      setPolicyFeedback({
+        tone: 'error',
+        text: error?.message || 'Unable to save policy defaults. Please try again.',
+      })
+    } finally {
+      setPolicySaving(false)
     }
   }
 
@@ -56,9 +138,9 @@ export default function WebsiteSettingsPage({
   return (
     <div className="space-y-6">
       <PageHeader
-        eyebrow="Website settings"
-        title="Store availability"
-        description="Control whether customers see the Pride Circuit storefront or the scheduled maintenance screen."
+        eyebrow="Administration"
+        title="Settings"
+        description="Manage store availability and reusable product policy defaults."
       />
 
       <section className="overflow-hidden rounded-[28px] border border-slate-100 bg-white shadow-sm">
@@ -85,13 +167,13 @@ export default function WebsiteSettingsPage({
             role="switch"
             aria-checked={maintenanceEnabled}
             aria-label="Toggle Maintenance Mode"
-            aria-busy={saving}
-            disabled={saving || maintenanceLoading || Boolean(maintenanceError)}
+            aria-busy={maintenanceSaving}
+            disabled={maintenanceSaving || maintenanceLoading || Boolean(maintenanceError)}
             onClick={toggleMaintenance}
             className={`relative inline-flex h-12 w-[94px] shrink-0 items-center rounded-full p-1.5 transition disabled:cursor-not-allowed disabled:opacity-55 ${maintenanceEnabled ? 'bg-[#ff5c35]' : 'bg-slate-200'}`}
           >
             <span className={`grid size-9 place-items-center rounded-full bg-white text-[9px] font-extrabold shadow-md transition-transform ${maintenanceEnabled ? 'translate-x-[46px] text-[#d84220]' : 'translate-x-0 text-slate-500'}`}>
-              {saving ? <LoaderCircle className="animate-spin" size={15} /> : maintenanceEnabled ? 'ON' : 'OFF'}
+              {maintenanceSaving ? <LoaderCircle className="animate-spin" size={15} /> : maintenanceEnabled ? 'ON' : 'OFF'}
             </span>
           </button>
         </div>
@@ -106,15 +188,79 @@ export default function WebsiteSettingsPage({
         </div>
       </section>
 
-      {feedback.text && (
-        <div
-          aria-live="polite"
-          className={`flex items-start gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold ${feedback.tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-red-200 bg-red-50 text-red-700'}`}
-        >
-          {feedback.tone === 'success' ? <CheckCircle2 size={17} /> : <AlertCircle size={17} />}
-          <span>{feedback.text}</span>
-        </div>
+      {maintenanceFeedback.text && (
+        <FeedbackMessage feedback={maintenanceFeedback} />
       )}
+
+      <section className="rounded-[28px] border border-slate-100 bg-white p-5 shadow-sm sm:p-7">
+        <div className="flex flex-col gap-4 border-b border-slate-100 pb-5 sm:flex-row sm:items-start sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-[#e4f1e7] text-[#397a4a]">
+              <RotateCcw size={19} />
+            </span>
+            <div>
+              <h3 className="text-base font-extrabold text-slate-950">
+                Return &amp; Replacement Policy
+              </h3>
+              <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">
+                These conditions automatically populate Add Product and when a policy type is changed. Product-specific conditions remain editable.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={savePolicyDefaults}
+            disabled={policySaving}
+            className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[#253329] px-5 text-[10px] font-extrabold text-white transition hover:bg-[#397a4a] disabled:cursor-wait disabled:opacity-60"
+          >
+            {policySaving ? <LoaderCircle className="animate-spin" size={15} /> : <Save size={15} />}
+            {policySaving ? 'Saving...' : 'Save Policy Defaults'}
+          </button>
+        </div>
+
+        <div className="mt-5 grid gap-5 lg:grid-cols-3">
+          {POLICY_FIELDS.map((field) => (
+            <SettingsField key={field.type} label={field.label}>
+              <p className="mt-1 text-[9px] font-medium normal-case leading-4 tracking-normal text-slate-400">
+                {field.description}
+              </p>
+              <textarea
+                value={policyForm[field.type] || ''}
+                onChange={(event) =>
+                  setPolicyForm((current) => ({
+                    ...current,
+                    [field.type]: event.target.value,
+                  }))
+                }
+                maxLength={2000}
+                className={`${settingsInputClass} h-36 resize-y py-3 leading-5`}
+              />
+              <span className="mt-1 block text-right text-[8px] font-semibold normal-case tracking-normal text-slate-400">
+                {(policyForm[field.type] || '').length} / 2000
+              </span>
+            </SettingsField>
+          ))}
+        </div>
+
+        {policyFeedback.text && (
+          <div className="mt-5">
+            <FeedbackMessage feedback={policyFeedback} />
+          </div>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function FeedbackMessage({ feedback }) {
+  const successful = feedback.tone === 'success'
+  return (
+    <div
+      aria-live="polite"
+      className={`flex items-start gap-3 rounded-2xl border px-4 py-3 text-xs font-semibold ${successful ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-red-200 bg-red-50 text-red-700'}`}
+    >
+      {successful ? <CheckCircle2 size={17} /> : <AlertCircle size={17} />}
+      <span>{feedback.text}</span>
     </div>
   )
 }

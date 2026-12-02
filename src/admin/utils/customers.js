@@ -30,17 +30,3 @@ export function buildCustomerProfile(
     totalSpending: customer.totalSpent || formatCurrency(orderSpend),
   }
 }
-
-export function createCustomerFromUser(user, date = new Date()) {
-  return {
-    id: `USR-${date.getTime()}`,
-    name: user.name || 'Pride Customer',
-    email: normalized(user.email),
-    phone: user.phone || user.mobile || '',
-    role: 'Customer',
-    ordersCount: 0,
-    totalSpent: formatCurrency(0),
-    status: 'Active',
-    joinedDate: date.toISOString().slice(0, 10),
-  }
-}

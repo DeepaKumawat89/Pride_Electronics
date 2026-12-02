@@ -66,6 +66,7 @@ export default function AdminApp({
   onUpdateMarketingSettings,
   onUpdateInvoiceSettings,
   onUpdateMaintenance,
+  onUpdateReturnPolicyDefaults,
 }) {
   const {
     admin,
@@ -79,6 +80,8 @@ export default function AdminApp({
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const [logoutConfirmationOpen, setLogoutConfirmationOpen] = useState(false)
   const permissions = admin?.permissions || []
+  const returnPolicyDefaults =
+    adminSettings.returnPolicyDefaults || initialAdminSettings.returnPolicyDefaults
   const availableTabs = new Set([
     'dashboard', 'products', 'categories', 'orders', 'inventory', 'payments',
     'returns', 'coupons', 'users', 'reviews', 'offers', 'tax-invoice',
@@ -191,6 +194,7 @@ export default function AdminApp({
           subcategories={subcategories}
           loading={productsLoading}
           loadError={productsError}
+          returnPolicyDefaults={returnPolicyDefaults}
         />
       )}
 
@@ -297,6 +301,8 @@ export default function AdminApp({
           maintenanceLoading={maintenanceLoading}
           maintenanceError={maintenanceError}
           onUpdateMaintenance={onUpdateMaintenance}
+          returnPolicyDefaults={returnPolicyDefaults}
+          onUpdateReturnPolicyDefaults={onUpdateReturnPolicyDefaults}
         />
       )}
 

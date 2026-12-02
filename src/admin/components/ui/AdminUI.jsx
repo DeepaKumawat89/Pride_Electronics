@@ -1,5 +1,34 @@
 import { Inbox, X } from 'lucide-react'
 
+export const settingsInputClass =
+  'mt-1.5 h-11 w-full rounded-2xl border border-slate-200 bg-[#fafbfa] px-4 text-xs text-black outline-none transition disabled:cursor-default disabled:text-black disabled:opacity-100/10'
+
+export function SettingsField({ label, children }) {
+  return (
+    <label className="block text-[9px] font-extrabold uppercase tracking-wider text-slate-500">
+      {label}
+      {children}
+    </label>
+  )
+}
+
+export function SettingsSection({ icon: Icon, title, description, children }) {
+  return (
+    <section className="rounded-[26px] border border-slate-100 bg-white p-5 shadow-sm sm:p-6">
+      <div className="flex items-center gap-3 border-b border-slate-100 pb-4">
+        <span className="grid size-10 place-items-center rounded-2xl bg-[#e4f1e7] text-[#397a4a]">
+          <Icon size={18} />
+        </span>
+        <div>
+          <h3 className="text-sm font-extrabold text-slate-900">{title}</h3>
+          <p className="mt-0.5 text-[9px] text-slate-400">{description}</p>
+        </div>
+      </div>
+      <div className="mt-5">{children}</div>
+    </section>
+  )
+}
+
 export function PageHeader({ eyebrow, title, description, actions }) {
   return (
     <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">

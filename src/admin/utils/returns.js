@@ -4,51 +4,6 @@ const eventFor = (status, timestamp, note = '') => ({
   timestamp: new Date(timestamp).toISOString(),
 })
 
-export function createReturnRequest(
-  order,
-  details,
-  timestamp = new Date(),
-) {
-  const createdAt = new Date(timestamp)
-  return {
-    id: `RET-${createdAt.getTime()}-${String(order.id).replace(/^ORD-?/i, '')}`,
-    orderId: order.id,
-    customer: order.customer,
-    email: order.email || '',
-    items: order.items || [],
-    amount: order.total,
-    reason: details.reason,
-    images: details.images || [],
-    status: 'Requested',
-    resolution: '',
-    refundStatus: 'Not Requested',
-    inspectionResult: '',
-    requestedAt: createdAt.toISOString(),
-    history: [eventFor('Requested', createdAt, 'Return request submitted')],
-  }
-}
-
-export function initializeReturnRequests(orders) {
-  return orders
-    .filter((order) => ['Returned', 'Refunded'].includes(order.status))
-    .map((order) => {
-      const timestamp = new Date(`${order.date}T12:00:00`)
-      return {
-        ...createReturnRequest(
-          order,
-          { reason: order.returnReason || 'Existing return record', images: [] },
-          timestamp,
-        ),
-        status: 'Completed',
-        resolution: order.status === 'Refunded' ? 'Refund' : 'Return',
-        refundStatus:
-          order.status === 'Refunded' ? 'Completed' : 'Not Requested',
-        inspectionResult: order.returnDisposition || 'Recorded',
-        history: [eventFor('Completed', timestamp, 'Imported return record')],
-      }
-    })
-}
-
 const transitions = {
   approve: {
     from: ['Requested'],

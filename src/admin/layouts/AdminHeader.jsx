@@ -15,6 +15,7 @@ const titles = {
   reviews: ['Review moderation', 'Manage customer product feedback'],
   offers: ['Offers & banners', 'Manage storefront promotions'],
   'tax-invoice': ['Tax & invoice', 'Configure GST, business details, and numbering'],
+  'website-settings': ['Settings', 'Manage store availability and policy defaults'],
 }
 
 export default function AdminHeader({

@@ -48,6 +48,7 @@ import {
 } from '../../utils/productSku'
 import {
   CUSTOMER_RIGHTS_NOTICE,
+  getDefaultReturnPolicyConditions,
   RETURN_POLICY_OPTIONS,
   RETURN_POLICY_TYPES,
 } from '../../utils/productReturnPolicy'
@@ -167,6 +168,7 @@ export default function ProductsPage({
   searchQuery = '',
   loading = false,
   loadError = '',
+  returnPolicyDefaults = {},
 }) {
   const categoryOptions = managedCategories.map((category) => ({
     value: String(category.id),
@@ -326,11 +328,18 @@ export default function ProductsPage({
   }
 
   const openAdd = () => {
+    const defaultConditions = getDefaultReturnPolicyConditions(
+      returnPolicyDefaults,
+      blankProduct.returnPolicyType,
+    )
     draftPersistenceDisabled.current = false
     setDraftReady(false)
     clearImageSelection()
     setEditingProduct(null)
-    setForm(blankProduct)
+    setForm({
+      ...blankProduct,
+      returnPolicyConditions: defaultConditions,
+    })
     setFormErrors({})
     setSaveError('')
     setDraftWarning('')
@@ -338,7 +347,18 @@ export default function ProductsPage({
     loadAddProductDraft()
       .then((draft) => {
         if (!draft) return
-        setForm((current) => ({ ...current, ...draft.form }))
+        setForm((current) => {
+          const restored = { ...current, ...draft.form }
+          return {
+            ...restored,
+            returnPolicyConditions:
+              String(restored.returnPolicyConditions || '').trim() ||
+              getDefaultReturnPolicyConditions(
+                returnPolicyDefaults,
+                restored.returnPolicyType,
+              ),
+          }
+        })
         setSelectedImages(draft.files)
         setImagePreviews(draft.files.map((file) => URL.createObjectURL(file)))
         if (draft.imageRestoreError) setDraftWarning(draft.imageRestoreError)
@@ -357,6 +377,15 @@ export default function ProductsPage({
       managedSubcategories,
     )
     const exclusiveProduct = convertProductToGstExclusive(normalizedProduct)
+    const storedReturnPolicy = product.returnPolicy
+    const returnPolicyType =
+      typeof storedReturnPolicy === 'object' && storedReturnPolicy?.type
+        ? storedReturnPolicy.type
+        : blankProduct.returnPolicyType
+    const returnPolicyConditions =
+      typeof storedReturnPolicy === 'string'
+        ? storedReturnPolicy
+        : storedReturnPolicy?.conditions
     clearImageSelection()
     setEditingProduct(product)
     const productImages = Array.isArray(product.images) && product.images.length
@@ -381,11 +410,13 @@ export default function ProductsPage({
     setForm({
       ...blankProduct,
       ...exclusiveProduct,
-      returnPolicyType: product.returnPolicy?.type || blankProduct.returnPolicyType,
-      returnPolicyDays: product.returnPolicy?.type === RETURN_POLICY_TYPES.NON_RETURNABLE
+      returnPolicyType,
+      returnPolicyDays: returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE
         ? 0
-        : product.returnPolicy?.days ?? blankProduct.returnPolicyDays,
-      returnPolicyConditions: product.returnPolicy?.conditions || '',
+        : storedReturnPolicy?.days ?? blankProduct.returnPolicyDays,
+      returnPolicyConditions:
+        String(returnPolicyConditions || '').trim() ||
+        getDefaultReturnPolicyConditions(returnPolicyDefaults, returnPolicyType),
       price: exclusiveProduct.price || '',
       enableBulkPricing: Boolean(product.enableBulkPricing),
       pricingTiers: Array.isArray(product.pricingTiers)
@@ -557,7 +588,8 @@ export default function ProductsPage({
           ? 0
           : Number(form.returnPolicyDays),
         conditions: form.returnPolicyConditions.trim(),
-        customerRights: CUSTOMER_RIGHTS_NOTICE,
+        customerRights:
+          editingProduct?.returnPolicy?.customerRights || CUSTOMER_RIGHTS_NOTICE,
       },
       rating: editingProduct?.rating ?? 0,
       reviewsCount: editingProduct?.reviewsCount ?? 0,
@@ -1222,6 +1254,10 @@ export default function ProductsPage({
                   returnPolicyDays: returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE
                     ? 0
                     : current.returnPolicyDays || 7,
+                  returnPolicyConditions: getDefaultReturnPolicyConditions(
+                    returnPolicyDefaults,
+                    returnPolicyType,
+                  ),
                 }))}
                 options={RETURN_POLICY_OPTIONS}
                 required

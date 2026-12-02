@@ -1,4 +1,5 @@
 import { publicBusinessInformation } from './business.js'
+import { INITIAL_RETURN_POLICY_DEFAULTS } from '../utils/productReturnPolicy.js'
 
 export const initialAdminSettings = {
   store: {
@@ -41,6 +42,7 @@ export const initialAdminSettings = {
     loginAlerts: true,
     requireStrongPasswords: true,
   },
+  returnPolicyDefaults: { ...INITIAL_RETURN_POLICY_DEFAULTS },
   roles: [
     {
       id: 'role-store-admin',

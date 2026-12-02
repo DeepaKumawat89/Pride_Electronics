@@ -1536,6 +1536,7 @@ import {
   subcategoryForProduct,
 } from './utils/catalogTaxonomy'
 import { productForStorefront } from './utils/productVariants'
+import { normalizeReturnPolicyDefaults } from './utils/productReturnPolicy'
 
 const AdminApp = lazy(() => import('./admin/AdminApp.jsx'))
 
@@ -2300,6 +2301,16 @@ function App() {
     return savedEnabled
   }
 
+  const updateReturnPolicyDefaults = async (defaults) => {
+    const normalizedDefaults = normalizeReturnPolicyDefaults(defaults)
+    await saveSetting('admin', { returnPolicyDefaults: normalizedDefaults })
+    setAdminSettings((current) => ({
+      ...current,
+      returnPolicyDefaults: normalizedDefaults,
+    }))
+    return normalizedDefaults
+  }
+
   // ─── Product handlers ─────────────────────────────────────────────────────
 
   const handleAddProduct = async (newProduct) => {
@@ -2961,6 +2972,7 @@ function App() {
             onUpdateMarketingSettings={updateMarketingSettings}
             onUpdateInvoiceSettings={updateInvoiceSettings}
             onUpdateMaintenance={handleUpdateMaintenance}
+            onUpdateReturnPolicyDefaults={updateReturnPolicyDefaults}
           />
         </Suspense>
       )}

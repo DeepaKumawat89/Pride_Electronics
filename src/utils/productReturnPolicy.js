@@ -10,10 +10,39 @@ export const RETURN_POLICY_OPTIONS = Object.freeze([
   { value: RETURN_POLICY_TYPES.NON_RETURNABLE, label: 'Non-Returnable / Non-Replaceable' },
 ])
 
+export const RETURN_POLICY_VALUES = Object.freeze(
+  RETURN_POLICY_OPTIONS.map((option) => option.value),
+)
+
+export const INITIAL_RETURN_POLICY_DEFAULTS = Object.freeze({
+  [RETURN_POLICY_TYPES.RETURN]:
+    'Products must be unused, in their original packaging, and include all supplied accessories and proof of purchase.',
+  [RETURN_POLICY_TYPES.REPLACEMENT]:
+    'Replacement is available for eligible defective, damaged, or incorrect products after verification.',
+  [RETURN_POLICY_TYPES.NON_RETURNABLE]:
+    'This product is not eligible for return or replacement, except where required by applicable customer rights.',
+})
+
 export const CUSTOMER_RIGHTS_NOTICE =
   'Defective, damaged, or incorrect products remain covered by applicable customer rights.'
 
 const optionFor = (type) => RETURN_POLICY_OPTIONS.find((option) => option.value === type)
+
+export function normalizeReturnPolicyDefaults(value = {}) {
+  return Object.fromEntries(
+    RETURN_POLICY_VALUES.map((type) => {
+      const conditions = String(value?.[type] || '').trim().slice(0, 2000)
+      return [type, conditions || INITIAL_RETURN_POLICY_DEFAULTS[type]]
+    }),
+  )
+}
+
+export function getDefaultReturnPolicyConditions(defaults, type) {
+  const normalizedType = RETURN_POLICY_VALUES.includes(type)
+    ? type
+    : RETURN_POLICY_TYPES.RETURN
+  return normalizeReturnPolicyDefaults(defaults)[normalizedType]
+}
 
 export function normalizeProductReturnPolicy(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null

@@ -5,6 +5,8 @@ export const moneyValue = parsePrice
 export const formatAdminCurrency = formatCurrency
 export { getInitials }
 
+export const cloneSettings = (settings) => JSON.parse(JSON.stringify(settings))
+
 export const statusTone = {
   Pending: 'bg-amber-50 text-amber-700 ring-amber-200',
   Confirmed: 'bg-cyan-50 text-cyan-700 ring-cyan-200',

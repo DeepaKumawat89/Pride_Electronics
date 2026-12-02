@@ -92,8 +92,8 @@ const navItems = [
   },
   {
     id: 'website-settings',
-    label: 'Website settings',
-    caption: 'Store availability',
+    label: 'Settings',
+    caption: 'Store & policy defaults',
     icon: Settings2,
   },
 ]
