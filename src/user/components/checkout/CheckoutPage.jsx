@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
-  ArrowLeft,
   Building2,
   Edit3,
   FileText,
@@ -38,6 +37,7 @@ import {
   initialInvoiceSettings,
   normalizeGstin,
 } from '../../../data/invoice'
+import BackButton from '../common/BackButton'
 
 // =============================================================================
 // Constants
@@ -233,9 +233,7 @@ export function CheckoutPageSkeleton() {
     <div className="min-h-[calc(100dvh-8rem)] bg-[#f8faf7] text-slate-800" aria-live="polite" aria-busy="true">
       <div className="mx-auto max-w-[960px] px-4 py-6 sm:px-6 sm:py-8">
         <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
-          <span className="inline-flex items-center gap-2 text-xs font-bold text-slate-700">
-            <ArrowLeft size={16} /> Back to Cart
-          </span>
+          <BackButton disabled>Back to Cart</BackButton>
         </div>
         <div className="mt-5">
           <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#397a4a]">Page 1 of 2</span>
@@ -1242,21 +1240,11 @@ export default function CheckoutPage({
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200/80 pb-4">
           {isAddressPage ? (
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 transition hover:text-[#397a4a]"
-            >
-              <ArrowLeft size={16} /> Back to Cart
-            </button>
+            <BackButton onClick={onBack}>Back to Cart</BackButton>
           ) : (
-            <button
-              type="button"
-              onClick={editCheckoutDetails}
-              className="inline-flex items-center gap-2 text-xs font-extrabold text-[#397a4a] transition hover:underline"
-            >
-              <ArrowLeft size={16} /> Back to Address & GST Details
-            </button>
+            <BackButton onClick={editCheckoutDetails}>
+              Back to Address &amp; GST Details
+            </BackButton>
           )}
         </div>
 

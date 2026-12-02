@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   Bookmark,
   CalendarDays,
   Camera,
@@ -31,6 +30,7 @@ import { createPortal } from 'react-dom'
 import SelectMenu from '../../../components/ui/SelectMenu'
 import { useAnchoredPopover } from '../../../hooks/useAnchoredPopover'
 import { getInitials } from '../../../utils/text'
+import BackButton from '../common/BackButton'
 import { formatCurrency, hasValidPrice } from '../../utils/currency'
 import { getApplicablePricingTier, getProductBasePrice } from '../../../utils/productPricing'
 import { getProductMinimumOrderQuantity } from '../../../utils/productMoq'
@@ -789,22 +789,20 @@ const AccountNavigation = memo(function AccountNavigation({
   return (
     <aside className="shrink-0 bg-[#f7f8f5] sm:rounded-[24px] sm:bg-white/30 sm:shadow-[0_16px_45px_rgba(40,68,48,0.08)] sm:backdrop-blur-md md:w-64 md:rounded-[28px] lg:w-72">
       <div className="relative flex h-16 items-center justify-center gap-3 px-3 sm:h-14 sm:justify-start sm:px-4 md:h-20 md:px-5">
-        <button
-          type="button"
+        <BackButton
           onClick={onMobileBack}
-          className="absolute left-3 grid size-10 shrink-0 place-items-center rounded-full bg-white/80 text-[#253329] shadow-sm transition active:-translate-x-0.5 sm:hidden"
+          className="absolute left-3 sm:hidden"
           aria-label={mobileAccountHomeOpen ? 'Back to store' : 'Back to account'}
         >
-          <ArrowLeft size={19} />
-        </button>
-        <button
-          type="button"
+          Back
+        </BackButton>
+        <BackButton
           onClick={onClose}
-          className="hidden size-10 shrink-0 place-items-center rounded-full bg-white/80 text-[#253329] shadow-sm transition hover:-translate-x-0.5 hover:bg-white sm:grid"
+          className="hidden sm:flex"
           aria-label="Back to store"
         >
-          <ArrowLeft size={19} />
-        </button>
+          Back
+        </BackButton>
         <p className="max-w-[60%] truncate text-sm font-extrabold text-[#253329] sm:hidden">
           {mobileTitle}
         </p>

@@ -1,5 +1,4 @@
 import {
-  ArrowLeft,
   Check,
   CheckCircle2,
   CreditCard,
@@ -27,6 +26,7 @@ import {
   getStatusMoment,
 } from '../../../utils/orderTimestamps'
 import { getProductReturnPolicyDisplay } from '../../../utils/productReturnPolicy'
+import BackButton from '../common/BackButton'
 
 /* -------------------------------------------------------------------------- */
 /* Constants                                                                  */
@@ -700,14 +700,7 @@ export default function OrderDetailsView({
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-3">
       <header>
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex items-center gap-2 text-[10px] font-extrabold text-slate-500 transition hover:text-[#253329]"
-        >
-          <ArrowLeft size={15} />
-          Back to Orders
-        </button>
+        <BackButton onClick={onBack}>Back to Orders</BackButton>
         <div className="mt-5 flex items-start justify-between gap-4">
           <div>
             <h1 className="text-2xl font-extrabold tracking-tight text-slate-950 sm:text-3xl">

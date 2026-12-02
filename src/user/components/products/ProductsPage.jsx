@@ -1,5 +1,5 @@
-import { ArrowLeft } from 'lucide-react'
 import { useMemo } from 'react'
+import BackButton from '../common/BackButton'
 import ProductCatalog from './ProductCatalog'
 
 const INITIAL_VISIBLE_COUNT = 24
@@ -46,14 +46,7 @@ export default function ProductsPage({
     <div className="min-h-[70vh] bg-[#fafbf8]">
       <section className="bg-white">
         <div className="mx-auto flex max-w-[1680px] items-center px-3 py-2 sm:px-4 lg:px-5 xl:px-6">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 text-[10px] font-extrabold text-slate-700 transition duration-200 hover:border-[#ff5c35] hover:text-[#ff5c35] hover:shadow-sm"
-          >
-            <ArrowLeft size={13} />
-            <span>Back</span>
-          </button>
+          <BackButton onClick={onBack}>Back</BackButton>
         </div>
       </section>
 

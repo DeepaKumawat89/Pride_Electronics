@@ -1,6 +1,7 @@
-import { ArrowLeft, ArrowRight, CheckCircle2, Eye, EyeOff, LockKeyhole, Mail, Phone, UserRound, X } from 'lucide-react'
+import { ArrowRight, CheckCircle2, Eye, EyeOff, LockKeyhole, Mail, Phone, UserRound, X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Brand from '../common/Brand'
+import BackButton from '../common/BackButton'
 import {
   clearPendingGoogleLink,
   requestUserPasswordReset,
@@ -418,14 +419,13 @@ export default function AuthModal({ initialMode = 'login', open, onClose, onSucc
             </form>
  
             {isForgotPassword ? (
-              <button
-                type="button"
+              <BackButton
                 disabled={submitting}
                 onClick={() => switchMode('login')}
-                className="mx-auto mt-6 flex items-center gap-2 text-xs font-extrabold text-[#397a4a] disabled:cursor-wait disabled:opacity-50"
+                className="mx-auto mt-6 disabled:cursor-wait disabled:opacity-50"
               >
-                <ArrowLeft size={14} /> Back to login
-              </button>
+                Back to login
+              </BackButton>
             ) : (
               <>
                 <p className="mt-5 text-center text-xs text-slate-500">

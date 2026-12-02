@@ -1,6 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowLeft,
   AlertTriangle,
   Check,
   ChevronDown,
@@ -25,6 +24,7 @@ import {
 import ProductCard from './ProductCard'
 import StorefrontImage from '../common/StorefrontImage'
 import ProductReviews from './ProductReviews'
+import BackButton from '../common/BackButton'
 import { getDisplaySpecifications } from '../../../utils/productSpecifications'
 import { getProductReturnPolicyDisplay } from '../../../utils/productReturnPolicy'
 import {
@@ -58,9 +58,7 @@ export function ProductDetailsSkeleton() {
     <div className="min-h-[calc(100dvh-8rem)] bg-[#f7f8f5]" aria-live="polite" aria-busy="true">
       <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-10">
         <nav className="mb-5 flex items-center gap-2 sm:mb-7" aria-label="Product loading">
-          <span className="flex items-center gap-2 rounded-full bg-white px-3.5 py-2 text-[11px] font-bold text-slate-700 shadow-sm">
-            <ArrowLeft size={14} /> Back
-          </span>
+          <BackButton disabled>Back</BackButton>
           <div className="storefront-skeleton h-3 w-40 rounded-full" />
         </nav>
         <section className="mx-auto max-w-[1220px] overflow-hidden rounded-[26px] bg-white shadow-[0_24px_70px_rgba(15,23,42,0.08)] lg:rounded-[32px]">
@@ -835,9 +833,7 @@ export default function ProductDetailsPage({
     <div className="min-h-[calc(100dvh-8rem)] bg-[#f7f8f5]">
       <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 sm:py-7 lg:px-10 lg:py-10">
         <nav className="mb-5 flex items-center gap-2 overflow-hidden text-[11px] font-bold text-slate-400 sm:mb-7" aria-label="Breadcrumb">
-          <button type="button" onClick={onBack} className="flex shrink-0 items-center gap-2 rounded-full bg-white px-3.5 py-2 text-slate-700 shadow-sm transition hover:bg-slate-950 hover:text-white">
-            <ArrowLeft size={14} /> Back
-          </button>
+          <BackButton onClick={onBack}>Back</BackButton>
           <span className="hidden sm:inline">Home</span>
           <ChevronRight size={13} className="hidden shrink-0 sm:inline" />
           <span className="hidden sm:inline">{product.category}</span>

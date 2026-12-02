@@ -1,4 +1,5 @@
-import { ArrowLeft, ChevronDown, ChevronRight, FileText } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText } from 'lucide-react'
+import BackButton from '../common/BackButton'
 
 function getSectionId(title, index) {
   const slug = title
@@ -46,14 +47,7 @@ export default function LegalPageLayout({
     <main className="min-h-[75vh] overflow-x-hidden bg-[#f7f8f5] text-slate-800">
       <div className="mx-auto w-full max-w-[1440px] px-4 py-4 sm:px-6 sm:py-6 lg:px-10 lg:py-9">
         <div className="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex h-10 items-center gap-2 rounded-full border border-slate-200 bg-white px-4 text-xs font-extrabold text-slate-700 transition hover:border-[#ff5c35] hover:text-[#ff5c35]"
-          >
-            <ArrowLeft size={15} />
-            Back
-          </button>
+          <BackButton onClick={onBack}>Back</BackButton>
           {(showAboutBreadcrumb || breadcrumbLabel) && (
             <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-xs font-bold text-slate-500">
               <button type="button" onClick={onBack} className="transition hover:text-[#397a4a]">

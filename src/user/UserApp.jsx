@@ -14,6 +14,7 @@ import ProductSeo from './components/seo/ProductSeo'
 import HomeSeo from './components/seo/HomeSeo'
 import CatalogSeo from './components/seo/CatalogSeo'
 import CategoriesSeo from './components/seo/CategoriesSeo'
+import BackButton from './components/common/BackButton'
 import { useCart } from './hooks/useCart'
 import { formatCurrency, hasValidPrice } from './utils/currency'
 import {
@@ -2291,13 +2292,11 @@ export default function UserApp({
                 Retry loading
               </button>
             )}
-            <button
-              type="button"
+            <BackButton
               onClick={checkoutOpen ? closeCheckout : closeAccountPanel}
-              className="rounded-full border border-slate-200 bg-white px-5 py-3 text-xs font-extrabold text-slate-700"
             >
               Back to store
-            </button>
+            </BackButton>
           </div>
         </StatusCard>
       )

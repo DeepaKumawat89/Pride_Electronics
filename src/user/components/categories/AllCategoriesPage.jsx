@@ -1,6 +1,7 @@
-import { ArrowLeft, Search, Tags, X } from 'lucide-react'
+import { Search, Tags, X } from 'lucide-react'
 import { useDeferredValue, useMemo, useState } from 'react'
 import { productBelongsToCategory } from '../../../utils/catalogTaxonomy'
+import BackButton from '../common/BackButton'
 import CategoryTile from './CategoryTile'
 
 // ---- Constants ----
@@ -119,13 +120,7 @@ export default function AllCategoriesPage({
   return (
     <div className="min-h-[70vh] bg-[#f7f8f5]">
       <section className="mx-auto max-w-[1440px] px-4 py-7 sm:px-6 sm:py-10 lg:px-10 lg:py-14">
-        <button
-          type="button"
-          onClick={onBack}
-          className="inline-flex h-10 items-center gap-2 rounded-full border border-slate-200 bg-white px-4 text-[10px] font-extrabold text-slate-700 transition hover:border-[#397a4a] hover:text-[#397a4a]"
-        >
-          <ArrowLeft size={14} /> Back to home
-        </button>
+        <BackButton onClick={onBack}>Back to home</BackButton>
 
         {/* Hero + search */}
         <div className="mt-7 grid gap-6 rounded-[28px] bg-[#e4f1e7] p-5 sm:p-7 lg:grid-cols-[minmax(0,1fr)_minmax(320px,440px)] lg:items-end lg:p-9">
