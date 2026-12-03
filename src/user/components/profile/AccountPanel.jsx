@@ -491,6 +491,7 @@ export default function AccountPanel({
   shippingSettings = initialShippingSettings,
   invoiceSettings = initialInvoiceSettings,
   minimumOrderEnabled = true,
+  returnPolicyDefaults = {},
 }) {
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [mobileProfileDetailsOpen, setMobileProfileDetailsOpen] = useState(false)
@@ -717,6 +718,7 @@ export default function AccountPanel({
                     onCancelOrder={onCancelOrder}
                     onSubmitOrderFeedback={onSubmitOrderFeedback}
                     invoiceSettings={invoiceSettings}
+                    returnPolicyDefaults={returnPolicyDefaults}
                   />
                 )}
                 {section === 'cart' && (
@@ -1326,6 +1328,7 @@ function OrdersSection({
   onCancelOrder,
   onSubmitOrderFeedback,
   invoiceSettings,
+  returnPolicyDefaults,
 }) {
   const [selectedOrderId, setSelectedOrderId] = useState(
     () => orders.find((order) => order.id === initialOrderId)?.id || null,
@@ -1386,6 +1389,7 @@ function OrdersSection({
           onNavigate()
         }}
         invoiceSettings={invoiceSettings}
+        returnPolicyDefaults={returnPolicyDefaults}
       />
     )
   }

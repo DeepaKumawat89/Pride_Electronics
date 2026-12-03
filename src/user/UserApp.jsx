@@ -2569,6 +2569,7 @@ export default function UserApp({
             shippingSettings={shippingSettings}
             invoiceSettings={invoiceSettings}
             minimumOrderEnabled={minimumOrderEnabled}
+            returnPolicyDefaults={adminSettings.returnPolicyDefaults}
           />
         </Suspense>
       )}

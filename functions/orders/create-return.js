@@ -7,6 +7,7 @@ const {
   cleanObject,
   assertOwnedOrder,
 } = require('../shared/core')
+const { eligibleReturnItemsForOrder } = require('../shared/return-policy')
 
 async function createReturnHandler(request) {
   const uid = await requireActiveCustomer(request)
@@ -22,6 +23,12 @@ async function createReturnHandler(request) {
     const order = assertOwnedOrder(orderDocument, uid)
     if (!['Delivered', 'Returned'].includes(order.status)) {
       throw new HttpsError('failed-precondition', 'This order is not eligible for return.')
+    }
+    if (!eligibleReturnItemsForOrder(order, now).length) {
+      throw new HttpsError(
+        'failed-precondition',
+        'The return or replacement eligibility period has ended for this order.',
+      )
     }
     const existing = await transaction.get(
       db.collection('returns').where('orderId', '==', orderId).where('userId', '==', uid),

@@ -22,18 +22,22 @@ import { getOrderDeliverySnapshot } from '../../../utils/orderDelivery'
 import { getOrderDisplayId } from '../../../utils/orderIdentifiers'
 import {
   formatOrderDate,
+  formatOrderTime,
+  getOrderDeliveredAt,
   getOrderPlacedMoment,
   getStatusMoment,
 } from '../../../utils/orderTimestamps'
-import { getProductReturnPolicyDisplay } from '../../../utils/productReturnPolicy'
+import {
+  getProductReturnPolicyDisplay,
+  getReturnPolicyDeadline,
+  isReturnPolicyEligible,
+} from '../../../utils/productReturnPolicy'
 import BackButton from '../common/BackButton'
 
 /* -------------------------------------------------------------------------- */
 /* Constants                                                                  */
 /* -------------------------------------------------------------------------- */
 
-const DAY_MS = 86400000
-const RETURN_WINDOW_DAYS = 30
 const MAX_RETURN_IMAGES = 3
 const SUPPORT_EMAIL = 'support@pridecircuit.in'
 const STAR_VALUES = [1, 2, 3, 4, 5]
@@ -82,21 +86,6 @@ const findLastEvent = (history, predicate) => {
     if (predicate(history[index])) return history[index]
   }
   return undefined
-}
-
-const getDeliveredDate = (order) => {
-  const event = findLastEvent(order.statusHistory, (item) => item.status === 'Delivered')
-  const value = event?.timestamp || event?.date || order.deliveryDate
-  const date = value?.toDate ? value.toDate() : new Date(value)
-  return Number.isNaN(date.getTime()) ? null : date
-}
-
-const getPolicyDeadline = (deliveredDate, policy) => {
-  if (!deliveredDate || policy.days <= 0) return null
-  const deadline = new Date(deliveredDate)
-  deadline.setDate(deadline.getDate() + policy.days)
-  deadline.setHours(23, 59, 59, 999)
-  return deadline
 }
 
 const pricesExcludeTaxFor = (order) =>
@@ -281,13 +270,13 @@ const ProductRow = memo(function ProductRow({
   pricesExcludeTax,
   showPolicy,
   deliveredDate,
+  returnPolicy,
   now,
 }) {
   const quantity = Number(item.qty || 1)
   const unitPrice = parsePrice(item.price)
   const total = Math.max(0, unitPrice * quantity)
-  const returnPolicy = getProductReturnPolicyDisplay(item.returnPolicy)
-  const policyDeadline = getPolicyDeadline(deliveredDate, returnPolicy)
+  const policyDeadline = getReturnPolicyDeadline(deliveredDate, returnPolicy)
 
   return (
     <div className="grid gap-4 py-5 first:pt-1 sm:grid-cols-[76px_minmax(0,1fr)_auto] sm:items-center">
@@ -312,7 +301,7 @@ const ProductRow = memo(function ProductRow({
             <strong className="text-slate-700">{returnPolicy.label}</strong>
             {returnPolicy.days > 0 && policyDeadline && (
               <span>
-                {' '}· {returnPolicy.days} days · {policyDeadline.getTime() >= now ? 'Eligible until' : 'Eligibility ended'} {formatOrderDate(policyDeadline)}
+                {' '}· {returnPolicy.days} days · {policyDeadline.getTime() >= now ? 'Eligible until' : 'Eligibility ended'} {formatOrderDate(policyDeadline)} at {formatOrderTime(policyDeadline)}
               </span>
             )}
             <span className="block">{returnPolicy.conditions}</span>
@@ -332,7 +321,7 @@ const ProductRow = memo(function ProductRow({
 /* Delivery, payment and summary                                              */
 /* -------------------------------------------------------------------------- */
 
-const DeliveryAndPayment = memo(function DeliveryAndPayment({ order, deliveryMethod, delivered }) {
+const DeliveryAndPayment = memo(function DeliveryAndPayment({ order, deliveryMethod, delivered, deliveredDate }) {
   return (
     <div>
       <SectionTitle icon={MapPin}>Delivery</SectionTitle>
@@ -347,7 +336,7 @@ const DeliveryAndPayment = memo(function DeliveryAndPayment({ order, deliveryMet
         ) : (
           <div><dt className="text-slate-400">Delivery Method</dt><dd className="mt-0.5 font-semibold text-slate-500">Not recorded for this order</dd></div>
         )}
-        <div><dt className="text-slate-400">{delivered ? 'Delivered on' : 'Estimated delivery'}</dt><dd className="mt-0.5 font-bold text-slate-700">{order.deliveryDate || 'Being scheduled'}</dd></div>
+        <div><dt className="text-slate-400">{delivered ? 'Delivered on' : 'Estimated delivery'}</dt><dd className="mt-0.5 font-bold text-slate-700">{delivered && deliveredDate ? formatOrderDate(deliveredDate) : order.deliveryDate || 'Being scheduled'}</dd></div>
       </dl>
       <div className="mt-6 border-t border-slate-100 pt-6">
         <SectionTitle icon={CreditCard}>Payment Details</SectionTitle>
@@ -664,6 +653,7 @@ export default function OrderDetailsView({
   onSubmitFeedback,
   onBack,
   invoiceSettings = initialInvoiceSettings,
+  returnPolicyDefaults = {},
 }) {
   // Captured once per mount so eligibility checks stay stable while the view is open.
   const [now] = useState(() => Date.now())
@@ -673,7 +663,17 @@ export default function OrderDetailsView({
     [order, invoiceSettings.tax],
   )
   const progress = useMemo(() => getProgress(order), [order])
-  const deliveredDate = useMemo(() => getDeliveredDate(order), [order])
+  const deliveredDate = useMemo(() => getOrderDeliveredAt(order), [order])
+  const policyItems = useMemo(
+    () => (order.items || []).map((item) => ({
+      item,
+      returnPolicy: getProductReturnPolicyDisplay(
+        item.returnPolicy,
+        returnPolicyDefaults,
+      ),
+    })),
+    [order.items, returnPolicyDefaults],
+  )
   const deliveryMethod = useMemo(() => getOrderDeliverySnapshot(order), [order])
 
   const pricesExcludeTax = pricesExcludeTaxFor(order)
@@ -688,13 +688,9 @@ export default function OrderDetailsView({
   const delivered = order.status === 'Delivered'
   const showItemPolicies =
     Boolean(deliveredDate) && POLICY_VISIBLE_STATUSES.includes(order.status)
-  const deliveryTime = new Date(order.deliveryDate).getTime()
-  const daysSinceDelivery = Number.isNaN(deliveryTime)
-    ? Infinity
-    : Math.floor((now - deliveryTime) / DAY_MS)
-  const returnEligible =
-    order.returnEligible ??
-    (delivered && daysSinceDelivery >= 0 && daysSinceDelivery <= RETURN_WINDOW_DAYS)
+  const returnEligible = delivered && policyItems.some(({ returnPolicy }) =>
+    isReturnPolicyEligible(deliveredDate, returnPolicy, now),
+  )
   const cancellable = CANCELLABLE_STATUSES.includes(order.status)
 
   return (
@@ -729,13 +725,14 @@ export default function OrderDetailsView({
         <section className="py-6">
           <SectionTitle icon={Package}>Products</SectionTitle>
           <div className="mt-4 divide-y divide-slate-100">
-            {(order.items || []).map((item, index) => (
+            {policyItems.map(({ item, returnPolicy }, index) => (
               <ProductRow
                 key={`${item.productName}-${index}`}
                 item={item}
                 pricesExcludeTax={pricesExcludeTax}
                 showPolicy={showItemPolicies}
                 deliveredDate={deliveredDate}
+                returnPolicy={returnPolicy}
                 now={now}
               />
             ))}
@@ -743,7 +740,7 @@ export default function OrderDetailsView({
         </section>
 
         <section className="grid gap-8 border-t border-slate-100 py-6 md:grid-cols-2 md:gap-12">
-          <DeliveryAndPayment order={order} deliveryMethod={deliveryMethod} delivered={delivered} />
+          <DeliveryAndPayment order={order} deliveryMethod={deliveryMethod} delivered={delivered} deliveredDate={deliveredDate} />
           <OrderSummary
             financials={financials}
             deliveryMethod={deliveryMethod}

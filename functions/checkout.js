@@ -1,3 +1,5 @@
+const { returnPolicySnapshotFor } = require('./shared/return-policy')
+
 const money = (value) => {
   const parsed = Number(String(value ?? '').replace(/[^\d.-]/g, ''))
   return Number.isFinite(parsed) ? parsed : 0
@@ -79,40 +81,6 @@ function validateMinimumOrderQuantities(requestedItems, products) {
       throw error
     }
   })
-}
-
-const CUSTOMER_RIGHTS_NOTICE =
-  'Defective, damaged, or incorrect products remain covered by applicable customer rights.'
-const RETURN_POLICY_TYPES = ['return', 'replacement', 'non-returnable']
-
-const returnPolicySnapshotFor = (product = {}, returnPolicyDefaults = {}) => {
-  const source = product.returnPolicy
-  const type = RETURN_POLICY_TYPES.includes(source?.type)
-    ? source.type
-    : 'unspecified'
-  const days = type === 'non-returnable' || type === 'unspecified'
-    ? 0
-    : Math.max(1, Math.min(365, Math.floor(Number(source?.days) || 0)))
-  const labels = {
-    return: 'Return Available',
-    replacement: 'Replacement Only',
-    'non-returnable': 'Non-Returnable / Non-Replaceable',
-    unspecified: 'Return / replacement policy not specified',
-  }
-  return {
-    type,
-    label: labels[type],
-    days,
-    conditions: String(
-      (typeof source === 'string'
-        ? source
-        : returnPolicyDefaults[type] || source?.conditions) ||
-        'Contact Pride Circuit support for eligibility details.',
-    ).trim().slice(0, 2000),
-    customerRights: String(source?.customerRights || CUSTOMER_RIGHTS_NOTICE)
-      .trim()
-      .slice(0, 500),
-  }
 }
 
 const taxRateFor = (product = {}, fallbackRate = 18) => {

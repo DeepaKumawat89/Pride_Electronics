@@ -70,7 +70,7 @@ export function normalizeProductReturnPolicy(value) {
   }
 }
 
-export function getProductReturnPolicyDisplay(value) {
+export function getProductReturnPolicyDisplay(value, defaults = {}) {
   if (typeof value === 'string' && value.trim()) {
     return {
       type: 'legacy',
@@ -90,6 +90,34 @@ export function getProductReturnPolicyDisplay(value) {
       customerRights: CUSTOMER_RIGHTS_NOTICE,
     }
   }
-  return policy
+  return {
+    ...policy,
+    conditions:
+      policy.conditions || getDefaultReturnPolicyConditions(defaults, policy.type),
+  }
+}
+
+export function getReturnPolicyDeadline(deliveredAt, policy) {
+  const deliveredTime = deliveredAt instanceof Date
+    ? deliveredAt.getTime()
+    : new Date(deliveredAt || 0).getTime()
+  const days = Number(policy?.days || 0)
+  if (!Number.isFinite(deliveredTime) || !Number.isInteger(days) || days <= 0) {
+    return null
+  }
+  return new Date(deliveredTime + days * 24 * 60 * 60 * 1000)
+}
+
+export function isReturnPolicyEligible(deliveredAt, policy, now = Date.now()) {
+  if (![RETURN_POLICY_TYPES.RETURN, RETURN_POLICY_TYPES.REPLACEMENT].includes(policy?.type)) {
+    return false
+  }
+  const deliveredTime = deliveredAt instanceof Date
+    ? deliveredAt.getTime()
+    : new Date(deliveredAt || 0).getTime()
+  const deadline = getReturnPolicyDeadline(deliveredAt, policy)
+  return Boolean(
+    deadline && deliveredTime <= Number(now) && Number(now) <= deadline.getTime(),
+  )
 }
 

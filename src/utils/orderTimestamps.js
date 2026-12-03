@@ -61,3 +61,16 @@ export const getStatusMoment = (event = {}, fallbackDate = '', fallbackTime = ''
   date: formatOrderDate(event.timestamp, event.date || fallbackDate),
   time: formatOrderTime(event.timestamp, event.time || fallbackTime),
 })
+
+export const getOrderDeliveredAt = (order = {}) => {
+  const deliveredEvent = [...(order.statusHistory || [])]
+    .reverse()
+    .find((event) => event.status === 'Delivered')
+  const timestamp = asDate(deliveredEvent?.timestamp)
+  if (timestamp) return timestamp
+
+  const legacyDate = String(deliveredEvent?.date || '')
+  return /^\d{4}-\d{2}-\d{2}$/u.test(legacyDate)
+    ? asDate(`${legacyDate}T23:59:59.999+05:30`)
+    : null
+}
