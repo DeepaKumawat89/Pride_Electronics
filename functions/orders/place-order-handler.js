@@ -242,6 +242,8 @@ async function placeOrderHandler(request) {
         supplyType: supplyTypeFor(taxSettings, shippingAddress),
         minimumOrderEnabled:
           storefrontSettingsDocument.data()?.minimumOrderEnabled !== false,
+        returnPolicyDefaults:
+          storefrontSettingsDocument.data()?.returnPolicyDefaults || {},
       })
     } catch (error) {
       throw checkoutError(error)

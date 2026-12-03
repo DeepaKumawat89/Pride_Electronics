@@ -23,17 +23,17 @@ const POLICY_FIELDS = [
   {
     type: RETURN_POLICY_TYPES.RETURN,
     label: 'Return',
-    description: 'Default conditions for products that can be returned.',
+    description: 'Conditions applied to all products that can be returned.',
   },
   {
     type: RETURN_POLICY_TYPES.REPLACEMENT,
     label: 'Replacement',
-    description: 'Default conditions for replacement-only products.',
+    description: 'Conditions applied to all replacement-only products.',
   },
   {
     type: RETURN_POLICY_TYPES.NON_RETURNABLE,
     label: 'No Return',
-    description: 'Default conditions for products that cannot be returned or replaced.',
+    description: 'Conditions applied to all products that cannot be returned or replaced.',
   },
 ]
 
@@ -118,7 +118,7 @@ export default function WebsiteSettingsPage({
       setPolicyForm(normalizeReturnPolicyDefaults(savedDefaults || trimmedDefaults))
       setPolicyFeedback({
         tone: 'success',
-        text: 'Return and replacement policy defaults saved successfully.',
+        text: 'Return and replacement policy conditions saved successfully.',
       })
     } catch (error) {
       setPolicyFeedback({
@@ -171,7 +171,7 @@ export default function WebsiteSettingsPage({
       <PageHeader
         eyebrow="Administration"
         title="Settings"
-        description="Manage store availability and reusable product policy defaults."
+        description="Manage store availability and centralized product policy conditions."
       />
 
       <section className="overflow-hidden rounded-[28px] border border-slate-100 bg-white shadow-sm">
@@ -283,7 +283,7 @@ export default function WebsiteSettingsPage({
                 Return &amp; Replacement Policy
               </h3>
               <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">
-                These conditions automatically populate Add Product and when a policy type is changed. Product-specific conditions remain editable.
+                These conditions apply automatically to every existing and new product according to its selected policy type.
               </p>
             </div>
           </div>
@@ -294,7 +294,7 @@ export default function WebsiteSettingsPage({
             className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[#253329] px-5 text-[10px] font-extrabold text-white transition hover:bg-[#397a4a] disabled:cursor-wait disabled:opacity-60"
           >
             {policySaving ? <LoaderCircle className="animate-spin" size={15} /> : <Save size={15} />}
-            {policySaving ? 'Saving...' : 'Save Policy Defaults'}
+            {policySaving ? 'Saving...' : 'Save Policy Conditions'}
           </button>
         </div>
 

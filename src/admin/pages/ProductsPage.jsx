@@ -99,7 +99,6 @@ const BLANK_PRODUCT = {
   deliveryInformation: '',
   returnPolicyType: RETURN_POLICY_TYPES.RETURN,
   returnPolicyDays: 7,
-  returnPolicyConditions: '',
 }
 
 const INPUT_CLASS = 'h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 text-xs outline-none transition'
@@ -249,12 +248,6 @@ const validateProductForm = ({
   ) {
     errors.returnPolicyDays = 'Enter a policy period between 1 and 365 days.'
   }
-  if (!form.returnPolicyConditions.trim()) {
-    errors.returnPolicyConditions = 'Enter the applicable policy conditions.'
-  } else if (form.returnPolicyConditions.trim().length > 2000) {
-    errors.returnPolicyConditions = 'Policy conditions must be 2,000 characters or fewer.'
-  }
-
   const totalImages = selectedImages.length + existingImages.length
   if (totalImages < MIN_PRODUCT_IMAGES) errors.images = 'Select at least one product image.'
   if (totalImages > MAX_PRODUCT_IMAGES) errors.images = `Select between 1 and ${MAX_PRODUCT_IMAGES} images per product.`
@@ -878,10 +871,7 @@ export default function ProductsPage({
     setDraftReady(false)
     clearImageSelection()
     setEditingProduct(null)
-    setForm({
-      ...BLANK_PRODUCT,
-      returnPolicyConditions: getDefaultReturnPolicyConditions(returnPolicyDefaults, BLANK_PRODUCT.returnPolicyType),
-    })
+    setForm(BLANK_PRODUCT)
     setFormErrors({})
     setSaveError('')
     setDraftWarning('')
@@ -893,12 +883,8 @@ export default function ProductsPage({
         if (!draft) return
         setForm((current) => {
           const restored = { ...current, ...draft.form }
-          return {
-            ...restored,
-            returnPolicyConditions:
-              String(restored.returnPolicyConditions || '').trim() ||
-              getDefaultReturnPolicyConditions(returnPolicyDefaults, restored.returnPolicyType),
-          }
+          delete restored.returnPolicyConditions
+          return restored
         })
         setSelectedImages(draft.files)
         setImagePreviews(createPreviewUrls(draft.files))
@@ -921,9 +907,6 @@ export default function ProductsPage({
         typeof storedReturnPolicy === 'object' && storedReturnPolicy?.type
           ? storedReturnPolicy.type
           : BLANK_PRODUCT.returnPolicyType
-      const returnPolicyConditions =
-        typeof storedReturnPolicy === 'string' ? storedReturnPolicy : storedReturnPolicy?.conditions
-
       clearImageSelection()
       setEditingProduct(product)
       setExistingImages(buildExistingImages(product))
@@ -934,9 +917,6 @@ export default function ProductsPage({
         returnPolicyDays: returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE
           ? 0
           : storedReturnPolicy?.days ?? BLANK_PRODUCT.returnPolicyDays,
-        returnPolicyConditions:
-          String(returnPolicyConditions || '').trim() ||
-          getDefaultReturnPolicyConditions(returnPolicyDefaults, returnPolicyType),
         price: exclusiveProduct.price || '',
         enableBulkPricing: Boolean(product.enableBulkPricing),
         pricingTiers: Array.isArray(product.pricingTiers)
@@ -950,7 +930,7 @@ export default function ProductsPage({
       setFormErrors({})
       setSaveError('')
     },
-    [managedCategories, managedSubcategories, returnPolicyDefaults, clearImageSelection],
+    [managedCategories, managedSubcategories, clearImageSelection],
   )
 
   const closeProductForm = () => {
@@ -1022,7 +1002,7 @@ export default function ProductsPage({
       returnPolicy: {
         type: form.returnPolicyType,
         days: form.returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE ? 0 : Number(form.returnPolicyDays),
-        conditions: form.returnPolicyConditions.trim(),
+        conditions: getDefaultReturnPolicyConditions(returnPolicyDefaults, form.returnPolicyType),
         customerRights: editingProduct?.returnPolicy?.customerRights || CUSTOMER_RIGHTS_NOTICE,
       },
       rating: editingProduct?.rating ?? 0,
@@ -1046,7 +1026,6 @@ export default function ProductsPage({
     // Form-only fields; the saved shape uses `returnPolicy` instead.
     delete nextProduct.returnPolicyType
     delete nextProduct.returnPolicyDays
-    delete nextProduct.returnPolicyConditions
     delete nextProduct.originalPrice
     delete nextProduct.discount
 
@@ -1446,7 +1425,6 @@ export default function ProductsPage({
                   returnPolicyDays: returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE
                     ? 0
                     : current.returnPolicyDays || 7,
-                  returnPolicyConditions: getDefaultReturnPolicyConditions(returnPolicyDefaults, returnPolicyType),
                 }))}
                 options={RETURN_POLICY_OPTIONS}
                 required
@@ -1465,14 +1443,11 @@ export default function ProductsPage({
                 className={INPUT_CLASS}
               />
             </FormField>
-            <FormField label="Conditions" required error={formErrors.returnPolicyConditions} wide>
-              <textarea
-                required
-                maxLength={2000}
-                {...field('returnPolicyConditions')}
-                className={`${INPUT_CLASS} min-h-20 py-3`}
-              />
-              <span className="mt-1.5 block text-[8px] font-bold text-slate-400">{CUSTOMER_RIGHTS_NOTICE}</span>
+            <FormField label="Central policy conditions" wide>
+              <div className="min-h-20 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
+                {getDefaultReturnPolicyConditions(returnPolicyDefaults, form.returnPolicyType)}
+              </div>
+              <span className="mt-1.5 block text-[8px] font-bold text-slate-400">Managed centrally in Admin Settings. {CUSTOMER_RIGHTS_NOTICE}</span>
             </FormField>
 
             <button

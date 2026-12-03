@@ -1536,7 +1536,10 @@ import {
   subcategoryForProduct,
 } from './utils/catalogTaxonomy'
 import { productForStorefront } from './utils/productVariants'
-import { normalizeReturnPolicyDefaults } from './utils/productReturnPolicy'
+import {
+  applyReturnPolicyDefaults,
+  normalizeReturnPolicyDefaults,
+} from './utils/productReturnPolicy'
 
 const AdminApp = lazy(() => import('./admin/AdminApp.jsx'))
 
@@ -1840,6 +1843,10 @@ function App() {
     ...initialAdminSettings,
     minimumOrderEnabled:
       storefrontCache?.storefront?.minimumOrderEnabled !== false,
+    returnPolicyDefaults: normalizeReturnPolicyDefaults(
+      storefrontCache?.storefront?.returnPolicyDefaults ||
+        initialAdminSettings.returnPolicyDefaults,
+    ),
     store: { ...initialAdminSettings.store, ...(storefrontCache?.storefront?.store || {}) },
     payment: { ...initialAdminSettings.payment, ...(storefrontCache?.storefront?.payment || {}) },
   }))
@@ -2002,6 +2009,9 @@ function App() {
         keepCurrentIfUnchanged(current, {
           ...current,
           minimumOrderEnabled: value?.minimumOrderEnabled !== false,
+          returnPolicyDefaults: normalizeReturnPolicyDefaults(
+            value?.returnPolicyDefaults || current.returnPolicyDefaults,
+          ),
           store: { ...initialAdminSettings.store, ...(value?.store || {}) },
           payment: { ...initialAdminSettings.payment, ...(value?.payment || {}) },
         }),
@@ -2335,11 +2345,20 @@ function App() {
 
   const updateReturnPolicyDefaults = async (defaults) => {
     const normalizedDefaults = normalizeReturnPolicyDefaults(defaults)
-    await saveSetting('admin', { returnPolicyDefaults: normalizedDefaults })
+    await Promise.all([
+      saveSetting('admin', { returnPolicyDefaults: normalizedDefaults }),
+      saveSetting('storefront', { returnPolicyDefaults: normalizedDefaults }),
+    ])
     setAdminSettings((current) => ({
       ...current,
       returnPolicyDefaults: normalizedDefaults,
     }))
+    updateStorefrontCache({
+      storefront: {
+        ...(storefrontMemoryCache?.storefront || {}),
+        returnPolicyDefaults: normalizedDefaults,
+      },
+    })
     return normalizedDefaults
   }
 
@@ -2876,11 +2895,21 @@ function App() {
       const count = stats ? stats.count : 0
       return {
         ...normalizeProductTaxonomy(product, managedCategories, subcategoriesList),
+        returnPolicy: applyReturnPolicyDefaults(
+          product.returnPolicy,
+          adminSettings.returnPolicyDefaults,
+        ),
         rating: count > 0 ? Math.round((stats.sum / count) * 10) / 10 : 0,
         reviewsCount: count,
       }
     })
-  }, [productsList, managedCategories, subcategoriesList, publishedReviews])
+  }, [
+    productsList,
+    managedCategories,
+    subcategoriesList,
+    publishedReviews,
+    adminSettings.returnPolicyDefaults,
+  ])
 
   const storefrontProducts = useMemo(() => {
     const productIds = new Set(productsList.map((product) => String(product.id)))

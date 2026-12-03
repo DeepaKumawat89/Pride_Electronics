@@ -44,6 +44,15 @@ export function getDefaultReturnPolicyConditions(defaults, type) {
   return normalizeReturnPolicyDefaults(defaults)[normalizedType]
 }
 
+export function applyReturnPolicyDefaults(value, defaults) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  if (!RETURN_POLICY_VALUES.includes(value.type)) return value
+  return {
+    ...value,
+    conditions: getDefaultReturnPolicyConditions(defaults, value.type),
+  }
+}
+
 export function normalizeProductReturnPolicy(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const option = optionFor(String(value.type || '').trim())

@@ -85,7 +85,7 @@ const CUSTOMER_RIGHTS_NOTICE =
   'Defective, damaged, or incorrect products remain covered by applicable customer rights.'
 const RETURN_POLICY_TYPES = ['return', 'replacement', 'non-returnable']
 
-const returnPolicySnapshotFor = (product = {}) => {
+const returnPolicySnapshotFor = (product = {}, returnPolicyDefaults = {}) => {
   const source = product.returnPolicy
   const type = RETURN_POLICY_TYPES.includes(source?.type)
     ? source.type
@@ -104,7 +104,9 @@ const returnPolicySnapshotFor = (product = {}) => {
     label: labels[type],
     days,
     conditions: String(
-      (typeof source === 'string' ? source : source?.conditions) ||
+      (typeof source === 'string'
+        ? source
+        : returnPolicyDefaults[type] || source?.conditions) ||
         'Contact Pride Circuit support for eligibility details.',
     ).trim().slice(0, 2000),
     customerRights: String(source?.customerRights || CUSTOMER_RIGHTS_NOTICE)
@@ -206,6 +208,7 @@ function calculateOrderQuote({
   deliveryId = '',
   supplyType = 'intra-state',
   minimumOrderEnabled = true,
+  returnPolicyDefaults = {},
 }) {
   const normalizedSupplyType = supplyType === 'inter-state'
     ? 'inter-state'
@@ -308,7 +311,7 @@ function calculateOrderQuote({
       unitGst: price.gstAmount,
       appliedTier,
       taxRate: price.taxRate,
-      returnPolicy: returnPolicySnapshotFor(product),
+      returnPolicy: returnPolicySnapshotFor(product, returnPolicyDefaults),
     }
   })
 
