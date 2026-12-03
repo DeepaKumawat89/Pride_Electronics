@@ -1,5 +1,5 @@
 import { httpsCallable } from 'firebase/functions'
-import { getDownloadURL, ref, uploadBytes } from 'firebase/storage'
+import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage'
 import { userAuth, userFunctions, userStorage } from './firebase'
 
 const operationGateway = httpsCallable(userFunctions, 'updateUserProfile')
@@ -33,7 +33,7 @@ const messageFor = (error, fallback) => {
     'functions/internal':
       'The service is temporarily unavailable. Please try again.',
   }
-  return new Error(messages[error?.code] || fallback)
+  return new Error(messages[error?.code] || backendMessage || fallback)
 }
 
 export async function placeCustomerOrder(order) {
@@ -64,31 +64,40 @@ export async function verifyCustomerCashfreePayment(orderId, { abandon = false }
 }
 
 export async function createCustomerReturn(orderId, details) {
+  const uploadedReferences = []
   try {
-    const uid = userAuth.currentUser?.uid
+    await userAuth.authStateReady()
+    const firebaseUser = userAuth.currentUser
+    const uid = firebaseUser?.uid
     if (!uid) throw new Error('Please sign in again to continue.')
-    const images = await Promise.all(
-      (details?.images || []).slice(0, 3).map(async (image, index) => {
-        const response = await fetch(image.url)
-        const blob = await response.blob()
-        if (!blob.type.startsWith('image/') || blob.size > 8 * 1024 * 1024) {
-          throw new Error('Return images must be valid images smaller than 8 MB.')
-        }
-        const path = `returns/${uid}/${orderId}/${Date.now()}-${index + 1}`
-        const imageReference = ref(userStorage, path)
-        await uploadBytes(imageReference, blob, {
-          contentType: blob.type,
-          customMetadata: { originalName: String(image.name || 'return-image') },
-        })
-        return { name: image.name || 'Return image', path, url: await getDownloadURL(imageReference) }
-      }),
-    )
+    await firebaseUser.getIdToken()
+    const images = []
+    for (const [index, file] of (details?.images || []).slice(0, 3).entries()) {
+      if (!(file instanceof File) || !file.type.startsWith('image/') || file.size > 8 * 1024 * 1024) {
+        throw new Error('Return images must be valid images smaller than 8 MB.')
+      }
+      const extension = String(file.name || '').split('.').pop()?.replace(/[^a-z0-9]/gi, '').slice(0, 10)
+      const token = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${index + 1}`
+      const path = `returns/${uid}/${orderId}/${token}${extension ? `.${extension}` : ''}`
+      const imageReference = ref(userStorage, path)
+      await uploadBytes(imageReference, file, {
+        contentType: file.type,
+        customMetadata: { originalName: String(file.name || 'return-image') },
+      })
+      uploadedReferences.push(imageReference)
+      images.push({
+        name: file.name || 'Return image',
+        path,
+        url: await getDownloadURL(imageReference),
+      })
+    }
     const result = await callOperation('createReturn', {
       orderId,
       details: { ...details, images },
     })
     return result.data.returnRequest
   } catch (error) {
+    await Promise.allSettled(uploadedReferences.map((imageReference) => deleteObject(imageReference)))
     throw messageFor(error, 'Unable to create the return request.')
   }
 }

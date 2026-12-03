@@ -1376,7 +1376,7 @@ function OrdersSection({
     return (
       <OrderDetailsView
         order={selectedOrder}
-        returnRequest={returnRequests.find(
+        returnRequests={returnRequests.filter(
           (request) => request.orderId === selectedOrder.id,
         )}
         onSubmitReturn={onCreateReturnRequest}

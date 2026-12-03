@@ -7,7 +7,17 @@ const {
   cleanObject,
   assertOwnedOrder,
 } = require('../shared/core')
-const { eligibleReturnItemsForOrder } = require('../shared/return-policy')
+const { validateReturnSelection } = require('../shared/return-policy')
+
+const validEvidence = (images, uid, orderId) => {
+  if (!Array.isArray(images) || images.length > 3) return false
+  return images.every((image) => {
+    const path = String(image?.path || '')
+    const url = String(image?.url || '')
+    return path.startsWith(`returns/${uid}/${orderId}/`) &&
+      path.length <= 500 && url.startsWith('https://') && url.length <= 2000
+  })
+}
 
 async function createReturnHandler(request) {
   const uid = await requireActiveCustomer(request)
@@ -24,17 +34,29 @@ async function createReturnHandler(request) {
     if (!['Delivered', 'Returned'].includes(order.status)) {
       throw new HttpsError('failed-precondition', 'This order is not eligible for return.')
     }
-    if (!eligibleReturnItemsForOrder(order, now).length) {
-      throw new HttpsError(
-        'failed-precondition',
-        'The return or replacement eligibility period has ended for this order.',
-      )
-    }
     const existing = await transaction.get(
       db.collection('returns').where('orderId', '==', orderId).where('userId', '==', uid),
     )
-    if (existing.docs.some((item) => !['Completed', 'Rejected'].includes(item.data().status))) {
-      throw new HttpsError('already-exists', 'A return is already open for this order.')
+    let selection
+    try {
+      selection = validateReturnSelection({
+        order,
+        requestedItems: details.items,
+        requestType: details.requestType,
+        existingRequests: existing.docs.map((document) => document.data()),
+        now,
+      })
+    } catch (error) {
+      throw new HttpsError('failed-precondition', error.message)
+    }
+    const reason = String(details.reason || '').trim().slice(0, 200)
+    const description = String(details.description || '').trim().slice(0, 2000)
+    const images = Array.isArray(details.images) ? details.images.slice(0, 3) : []
+    if (!reason || !description) {
+      throw new HttpsError('invalid-argument', 'Reason and description are required.')
+    }
+    if (!validEvidence(images, uid, orderId)) {
+      throw new HttpsError('invalid-argument', 'Return evidence is invalid.')
     }
     const value = {
       id: returnReference.id,
@@ -42,10 +64,13 @@ async function createReturnHandler(request) {
       userId: uid,
       customer: order.customer,
       email: order.email,
-      amount: order.total,
-      items: order.items || [],
-      reason: String(details.reason || '').slice(0, 200),
-      images: Array.isArray(details.images) ? details.images.slice(0, 3) : [],
+      requestType: selection.requestType,
+      amount: selection.refundAmountPaise / 100,
+      refundAmountPaise: selection.refundAmountPaise,
+      items: selection.items,
+      reason,
+      description,
+      images,
       status: 'Requested',
       resolution: '',
       refundStatus: 'Not Requested',
@@ -53,7 +78,11 @@ async function createReturnHandler(request) {
       requestedAt: now,
       updatedAt: now,
       history: [
-        { status: 'Requested', timestamp: now, note: 'Return request submitted' },
+        {
+          status: 'Requested',
+          timestamp: now,
+          note: `${selection.requestType === 'replacement' ? 'Replacement' : 'Return'} request submitted`,
+        },
       ],
     }
     transaction.create(returnReference, cleanObject(value))

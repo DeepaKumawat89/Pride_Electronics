@@ -1475,7 +1475,6 @@ import { initialShippingSettings } from './data/shipping'
 import { initialInvoiceSettings } from './data/invoice'
 import { initialAdminSettings } from './data/adminSettings'
 import { adjustProductStock } from './admin/utils/inventory'
-import { transitionReturnRequest } from './admin/utils/returns'
 import {
   createProduct,
   createProductId,
@@ -1525,6 +1524,7 @@ import {
   updateOrderStatus as updateAdminOrderStatus,
   adjustInventory as adjustAdminInventory,
   auditRefundInventory as auditAdminRefundInventory,
+  updateReturnRequest as updateAdminReturnRequest,
 } from './firebase/adminData'
 import {
   categoryForProduct,
@@ -2648,32 +2648,38 @@ function App() {
     }
   }
 
-  const handleUpdateReturn = (requestId, action, options = {}) => {
+  const handleUpdateReturn = async (requestId, action, options = {}) => {
     const currentRequest = returnsList.find((item) => item.id === requestId)
     if (!currentRequest) return
-    if (action === 'complete_refund') {
-      const order = ordersList.find((item) => item.id === currentRequest.orderId)
-      if (order?.paymentMethod === 'Cashfree') {
-        void handleUpdateOrderStatus(order.id, 'Refunded')
+    try {
+      if (action === 'approve_refund') {
+        const order = ordersList.find((item) => item.id === currentRequest.orderId)
+        if (order?.paymentMethod !== 'Cashfree') {
+          throw new Error('Only verified Cashfree payments can be refunded here.')
+        }
+        await requestCashfreeRefund(order.id, '', requestId)
+        setProductsError(CASHFREE_REFUND_NOTICE)
         return
       }
-    }
-    const result = transitionReturnRequest(returnsList, requestId, action, options)
-    if (result.error) return
-    setReturnsList(result.requests)
-    if (result.updatedRequest) {
-      void saveRecord('returns', result.updatedRequest, { merge: true }).catch(
-        failWith('Unable to update the return request.'),
-      )
-    }
-    if (action === 'inspect') {
-      void handleUpdateOrderStatus(currentRequest.orderId, 'Returned', {
-        returnDisposition:
-          options.inspectionResult === 'Sellable' ? 'restock' : 'damaged',
-      })
-    }
-    if (action === 'complete_refund') {
-      void handleUpdateOrderStatus(currentRequest.orderId, 'Refunded')
+      const result = await updateAdminReturnRequest(requestId, action, options)
+      if (result?.returnRequest) {
+        setReturnsList((current) => current.map((item) =>
+          item.id === requestId ? result.returnRequest : item,
+        ))
+      }
+      if (result?.products?.length) {
+        const changedProducts = new Map(
+          result.products.map((product) => [String(product.id), product]),
+        )
+        setProductsList((current) => current.map((product) =>
+          changedProducts.get(String(product.id)) || product,
+        ))
+      }
+      setProductsError('')
+      return result
+    } catch (error) {
+      failWith('Unable to update the return request.')(error)
+      throw error
     }
   }
 

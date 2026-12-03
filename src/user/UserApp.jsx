@@ -2195,7 +2195,7 @@ export default function UserApp({
       return request
     } catch (error) {
       notify(error.message || 'Unable to submit the return request')
-      return null
+      throw error
     }
   }
 

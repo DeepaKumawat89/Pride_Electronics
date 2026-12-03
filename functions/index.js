@@ -18,6 +18,7 @@ const {
 const { updateOrderStatus } = require('./admin/update-order-status')
 const { adjustInventory } = require('./admin/adjust-inventory')
 const { auditRefundInventory } = require('./admin/audit-refund-inventory')
+const { updateReturnRequest } = require('./admin/update-return-request')
 const { sitemap } = require('./sitemap')
 const { publicPage } = require('./public-pages')
 const { createCashfreeOrder } = require('./payments/create-cashfree-order')
@@ -41,6 +42,7 @@ module.exports = {
   updateOrderStatus,
   adjustInventory,
   auditRefundInventory,
+  updateReturnRequest,
   sitemap,
   publicPage,
   createCashfreeOrder,

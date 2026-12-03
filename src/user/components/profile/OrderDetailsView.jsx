@@ -69,7 +69,6 @@ const STAGE_BY_STATUS = {
 }
 
 const CANCEL_ACTION = ['Cancel Order', XCircle]
-const RETURN_ACTION = ['Return Product', RotateCcw]
 const STATIC_HELP_ACTIONS = [
   ['Report an Issue', Package],
   ['Billing & Payment Help', CreditCard],
@@ -169,14 +168,6 @@ const paymentStatusTone = (status) => {
   return 'text-amber-700'
 }
 
-const readFileAsImage = (file) =>
-  new Promise((resolve) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve({ name: file.name, url: reader.result })
-    reader.onerror = () => resolve(null)
-    reader.readAsDataURL(file)
-  })
-
 const supportLink = (subject) =>
   `mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}`
 
@@ -271,6 +262,8 @@ const ProductRow = memo(function ProductRow({
   showPolicy,
   deliveredDate,
   returnPolicy,
+  requestStatus,
+  onRequest,
   now,
 }) {
   const quantity = Number(item.qty || 1)
@@ -307,6 +300,21 @@ const ProductRow = memo(function ProductRow({
             <span className="block">{returnPolicy.conditions}</span>
             <span className="block">{returnPolicy.customerRights}</span>
           </div>
+        )}
+        {showPolicy && requestStatus && (
+          <span className="mt-2 inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-[8px] font-extrabold text-amber-700">
+            {requestStatus}
+          </span>
+        )}
+        {showPolicy && !requestStatus && isReturnPolicyEligible(deliveredDate, returnPolicy, now) && (
+          <button
+            type="button"
+            onClick={() => onRequest(returnPolicy.type, item)}
+            className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-[#253329] px-3 py-2 text-[8px] font-extrabold text-white transition hover:bg-[#397a4a]"
+          >
+            <RotateCcw size={12} />
+            {returnPolicy.type === 'replacement' ? 'Request Replacement' : 'Request Return'}
+          </button>
         )}
       </div>
       <div className="sm:text-right">
@@ -481,25 +489,66 @@ function FeedbackSection({ order, onSubmitFeedback }) {
 /* Return form                                                                */
 /* -------------------------------------------------------------------------- */
 
-function ReturnPanel({ order, returnRequest, onSubmitReturn }) {
+function ReturnPanel({ order, requestType, eligibleItems, initialItem, onSubmitReturn, onClose }) {
   const [reason, setReason] = useState('')
+  const [description, setDescription] = useState('')
   const [images, setImages] = useState([])
-  const [submitted, setSubmitted] = useState(false)
+  const [selection, setSelection] = useState(() => ({
+    [`${initialItem.productId}::${initialItem.variantId || ''}`]: 1,
+  }))
   const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
 
-  const selectImages = async (event) => {
+  const selectImages = (event) => {
     const files = [...event.target.files].slice(0, MAX_RETURN_IMAGES)
-    const loaded = await Promise.all(files.map(readFileAsImage))
-    setImages(loaded.filter(Boolean))
+    const invalid = files.find((file) => !file.type.startsWith('image/') || file.size > 8 * 1024 * 1024)
+    if (invalid) {
+      setError('Upload image files smaller than 8 MB each.')
+      event.target.value = ''
+      return
+    }
+    setError('')
+    setImages(files)
+  }
+
+  const toggleItem = (item) => {
+    const key = `${item.productId}::${item.variantId || ''}`
+    setSelection((current) => {
+      const next = { ...current }
+      if (next[key]) delete next[key]
+      else next[key] = 1
+      return next
+    })
   }
 
   const submit = async (event) => {
     event.preventDefault()
-    if (!reason || submitting) return
+    if (!reason || !description.trim() || submitting) return
+    const items = eligibleItems
+      .filter(({ item }) => selection[`${item.productId}::${item.variantId || ''}`])
+      .map(({ item }) => ({
+        productId: item.productId,
+        variantId: item.variantId || '',
+        quantity: Number(selection[`${item.productId}::${item.variantId || ''}`]),
+      }))
+    if (!items.length) {
+      setError('Select at least one product.')
+      return
+    }
     setSubmitting(true)
+    setError('')
     try {
-      const request = await onSubmitReturn?.(order.id, { reason, images })
-      if (request) setSubmitted(true)
+      const request = await onSubmitReturn?.(order.id, {
+        requestType,
+        items,
+        reason,
+        description: description.trim(),
+        images,
+      })
+      if (request) onClose()
+      else setError('The request could not be submitted. Please try again.')
+    } catch (submitError) {
+      setError(submitError.message || 'The request could not be submitted.')
     } finally {
       setSubmitting(false)
     }
@@ -507,24 +556,41 @@ function ReturnPanel({ order, returnRequest, onSubmitReturn }) {
 
   return (
     <div className="mt-5 border-t border-slate-100 pt-5">
-      {returnRequest || submitted ? (
-        <p className="flex items-center gap-2 text-[10px] font-bold text-emerald-700"><CheckCircle2 size={15} /> Return request {returnRequest?.status || 'submitted'} for “{returnRequest?.reason || reason}”. Pickup details will be shared after review.</p>
-      ) : (
-        <form onSubmit={submit} className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end">
-          <label className="min-w-0 flex-1 text-[9px] font-extrabold uppercase tracking-wider text-slate-500">Return reason
-            <select required value={reason} onChange={(event) => setReason(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold normal-case tracking-normal text-slate-700 outline-none">
-              <option value="">Select a reason</option>
-              {RETURN_REASONS.map((item) => <option key={item}>{item}</option>)}
-            </select>
-          </label>
-          <label className="min-w-0 text-[9px] font-extrabold uppercase tracking-wider text-slate-500">Product images
-            <span className="mt-2 flex h-11 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold normal-case tracking-normal text-slate-500"><ImagePlus size={14} />{images.length ? `${images.length} image(s) selected` : 'Attach up to 3 images'}</span>
-            <input type="file" accept="image/*" multiple onChange={selectImages} className="sr-only" />
-          </label>
-          <button disabled={submitting} className="h-11 rounded-full bg-[#253329] px-5 text-[10px] font-extrabold text-white disabled:cursor-wait disabled:opacity-60">Initiate Return</button>
-        </form>
-      )}
-      <p className="mt-3 text-[9px] leading-4 text-slate-400">Eligible returns are inspected before refunds are sent to the original payment method within 5–7 business days.</p>
+      <div className="flex items-center justify-between gap-3">
+        <strong className="text-xs text-slate-900">Request {requestType === 'replacement' ? 'Replacement' : 'Return'}</strong>
+        <button type="button" onClick={onClose} className="text-[9px] font-extrabold text-slate-500">Close</button>
+      </div>
+      <form onSubmit={submit} className="mt-4 grid gap-4 sm:grid-cols-2">
+        <div className="space-y-2 sm:col-span-2">
+          {eligibleItems.map(({ item }) => {
+            const key = `${item.productId}::${item.variantId || ''}`
+            const maximum = Number(item.qty || item.quantity || 1)
+            return (
+              <div key={key} className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-200 p-3">
+                <input type="checkbox" checked={Boolean(selection[key])} onChange={() => toggleItem(item)} />
+                <span className="min-w-0 flex-1 text-[10px] font-bold text-slate-700">{item.productName}{item.variant ? ` · ${item.variant}` : ''}</span>
+                {selection[key] && <input type="number" min="1" max={maximum} value={selection[key]} onChange={(event) => setSelection((current) => ({ ...current, [key]: event.target.value }))} className="h-9 w-20 rounded-xl border border-slate-200 px-3 text-xs" aria-label={`Quantity for ${item.productName}`} />}
+              </div>
+            )
+          })}
+        </div>
+        <label className="text-[9px] font-extrabold uppercase tracking-wider text-slate-500">Reason
+          <select required value={reason} onChange={(event) => setReason(event.target.value)} className="mt-2 h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold normal-case tracking-normal text-slate-700 outline-none">
+            <option value="">Select a reason</option>
+            {RETURN_REASONS.map((item) => <option key={item}>{item}</option>)}
+          </select>
+        </label>
+        <label className="text-[9px] font-extrabold uppercase tracking-wider text-slate-500">Supporting images
+          <span className="mt-2 flex h-11 cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold normal-case tracking-normal text-slate-500"><ImagePlus size={14} />{images.length ? `${images.length} image(s) selected` : 'Attach up to 3 images'}</span>
+          <input type="file" accept="image/*" multiple onChange={selectImages} className="sr-only" />
+        </label>
+        <label className="text-[9px] font-extrabold uppercase tracking-wider text-slate-500 sm:col-span-2">Description
+          <textarea required maxLength={2000} value={description} onChange={(event) => setDescription(event.target.value)} className="mt-2 min-h-24 w-full rounded-xl border border-slate-200 p-3 text-xs font-medium normal-case tracking-normal text-slate-700 outline-none" />
+        </label>
+        {error && <p role="alert" className="text-[9px] font-bold text-red-600 sm:col-span-2">{error}</p>}
+        <button disabled={submitting} className="h-11 rounded-full bg-[#253329] px-5 text-[10px] font-extrabold text-white disabled:cursor-wait disabled:opacity-60 sm:col-span-2">{submitting ? 'Submitting…' : `Submit ${requestType === 'replacement' ? 'Replacement' : 'Return'} Request`}</button>
+      </form>
+      <p className="mt-3 text-[9px] leading-4 text-slate-400">Requests are reviewed before collection. Refunds begin only after receipt and inspection.</p>
     </div>
   )
 }
@@ -537,9 +603,6 @@ function HelpActions({
   order,
   orderDisplayId,
   cancellable,
-  returnEligible,
-  returnRequest,
-  onSubmitReturn,
   onCancelOrder,
 }) {
   const [activeAction, setActiveAction] = useState('')
@@ -547,10 +610,9 @@ function HelpActions({
   const helpActions = useMemo(
     () => [
       ...(cancellable ? [CANCEL_ACTION] : []),
-      ...(returnEligible ? [RETURN_ACTION] : []),
       ...STATIC_HELP_ACTIONS,
     ],
-    [cancellable, returnEligible],
+    [cancellable],
   )
 
   const toggleAction = (label) =>
@@ -569,10 +631,6 @@ function HelpActions({
         )}
       </div>
 
-      {activeAction === 'Return Product' && returnEligible && (
-        <ReturnPanel order={order} returnRequest={returnRequest} onSubmitReturn={onSubmitReturn} />
-      )}
-
       {activeAction === 'Cancel Order' && cancellable && (
         <div className="mt-5 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between">
           <div><p className="text-[10px] font-extrabold text-slate-800">Cancel this order?</p><p className="mt-1 text-[9px] leading-4 text-slate-400">Reserved stock will be released. Paid orders will move to refund processing.</p></div>
@@ -583,7 +641,7 @@ function HelpActions({
         </div>
       )}
 
-      {activeAction && activeAction !== 'Return Product' && activeAction !== 'Cancel Order' && (
+      {activeAction && activeAction !== 'Cancel Order' && (
         <div className="mt-5 flex flex-col gap-3 border-t border-slate-100 pt-5 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-[10px] leading-5 text-slate-500">Tell our support team about your {activeAction.toLowerCase()} request for order {orderDisplayId}.</p>
           <a href={supportLink(`${activeAction} - ${orderDisplayId}`)} className="w-fit rounded-full bg-[#253329] px-4 py-2.5 text-[9px] font-extrabold text-white">Contact Support</a>
@@ -647,7 +705,7 @@ function InvoiceSection({ order }) {
 
 export default function OrderDetailsView({
   order,
-  returnRequest,
+  returnRequests = [],
   onSubmitReturn,
   onCancelOrder,
   onSubmitFeedback,
@@ -657,6 +715,7 @@ export default function OrderDetailsView({
 }) {
   // Captured once per mount so eligibility checks stay stable while the view is open.
   const [now] = useState(() => Date.now())
+  const [returnDraft, setReturnDraft] = useState(null)
 
   const financials = useMemo(
     () => getFinancials(order, invoiceSettings.tax),
@@ -688,10 +747,23 @@ export default function OrderDetailsView({
   const delivered = order.status === 'Delivered'
   const showItemPolicies =
     Boolean(deliveredDate) && POLICY_VISIBLE_STATUSES.includes(order.status)
-  const returnEligible = delivered && policyItems.some(({ returnPolicy }) =>
-    isReturnPolicyEligible(deliveredDate, returnPolicy, now),
-  )
   const cancellable = CANCELLABLE_STATUSES.includes(order.status)
+  const requestForItem = (item) => returnRequests.find((request) =>
+    request.status !== 'Rejected' && (request.items || []).some((requested) =>
+      String(requested.productId) === String(item.productId) &&
+      String(requested.variantId || '') === String(item.variantId || ''),
+    ),
+  )
+  const openReturnRequest = (requestType, item) => {
+    setReturnDraft({ requestType, item })
+  }
+  const eligibleDraftItems = returnDraft
+    ? policyItems.filter(({ item, returnPolicy }) =>
+        returnPolicy.type === returnDraft.requestType &&
+        isReturnPolicyEligible(deliveredDate, returnPolicy, now) &&
+        !requestForItem(item),
+      )
+    : []
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-3">
@@ -733,10 +805,22 @@ export default function OrderDetailsView({
                 showPolicy={showItemPolicies}
                 deliveredDate={deliveredDate}
                 returnPolicy={returnPolicy}
+                requestStatus={requestForItem(item)?.status || ''}
+                onRequest={openReturnRequest}
                 now={now}
               />
             ))}
           </div>
+          {returnDraft && eligibleDraftItems.length > 0 && (
+            <ReturnPanel
+              order={order}
+              requestType={returnDraft.requestType}
+              eligibleItems={eligibleDraftItems}
+              initialItem={returnDraft.item}
+              onSubmitReturn={onSubmitReturn}
+              onClose={() => setReturnDraft(null)}
+            />
+          )}
         </section>
 
         <section className="grid gap-8 border-t border-slate-100 py-6 md:grid-cols-2 md:gap-12">
@@ -757,9 +841,6 @@ export default function OrderDetailsView({
           order={order}
           orderDisplayId={orderDisplayId}
           cancellable={cancellable}
-          returnEligible={returnEligible}
-          returnRequest={returnRequest}
-          onSubmitReturn={onSubmitReturn}
           onCancelOrder={onCancelOrder}
         />
         {delivered && <InvoiceSection order={order} />}

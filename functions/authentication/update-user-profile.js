@@ -14,7 +14,12 @@ const { getMyCouponUsageHandler } = require('../account/get-my-coupon-usage')
 const { createReturnHandler } = require('../orders/create-return')
 const { submitOrderFeedbackHandler } = require('../orders/submit-order-feedback')
 
-const updateUserProfile = onCall(callableOptions, async (request) => {
+const updateUserProfile = onCall({
+  ...callableOptions,
+  // Explicitly clear the legacy Razorpay bindings retained by the deployed
+  // Gen 2 service. This account gateway does not access payment credentials.
+  secrets: [],
+}, async (request) => {
   const operation = String(request.data?.operation || '')
   const operationRequest = operation
     ? { ...request, data: request.data?.payload || {} }

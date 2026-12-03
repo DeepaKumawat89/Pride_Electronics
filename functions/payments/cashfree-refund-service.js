@@ -52,9 +52,11 @@ const inventoryHistoryReferenceForRefund = (
   .update(`cashfree-refund:${refundId}:${productId}:${variantId || ''}`)
   .digest('hex')}`)
 
-function refundIdentity(providerOrderId, paymentId, amountPaise) {
+function refundIdentity(providerOrderId, paymentId, amountPaise, reference = '') {
   const refundHash = createHash('sha256')
-    .update(`${providerOrderId}:${paymentId}:${amountPaise}`)
+    .update(reference
+      ? `${providerOrderId}:${paymentId}:${amountPaise}:${reference}`
+      : `${providerOrderId}:${paymentId}:${amountPaise}`)
     .digest('hex')
   // Deterministic UUID v4-shaped key: all retries of this logical refund reuse it.
   const idempotencyKey = `${refundHash.slice(0, 8)}-${refundHash.slice(8, 12)}-4${refundHash.slice(13, 16)}-a${refundHash.slice(17, 20)}-${refundHash.slice(20, 32)}`
@@ -98,22 +100,29 @@ async function applyCashfreeRefundStatus({
   const refundBefore = refundSnapshot.data()
   const orderReference = db.doc(`orders/${refundBefore.orderId}`)
   const invoiceReference = db.doc(`invoices/${refundBefore.orderId}`)
-  const returnQuery = providerStatus === 'SUCCESS'
-    ? await db.collection('returns').where('orderId', '==', refundBefore.orderId).get()
-    : { docs: [] }
+  const returnReference = refundBefore.returnRequestId
+    ? db.doc(`returns/${refundBefore.returnRequestId}`)
+    : null
+  const successfulRefundsQuery = providerStatus === 'SUCCESS'
+    ? db.collection('refunds').where('orderId', '==', refundBefore.orderId)
+    : null
   const now = new Date().toISOString()
 
   return db.runTransaction(async (transaction) => {
     const references = [refundReference, orderReference, invoiceReference]
     if (eventReference) references.push(eventReference)
-    const returnReferences = returnQuery.docs.map((document) => document.ref)
-    references.push(...returnReferences)
+    if (returnReference) references.push(returnReference)
     const snapshots = await Promise.all(references.map((reference) => transaction.get(reference)))
+    const successfulRefunds = successfulRefundsQuery
+      ? await transaction.get(successfulRefundsQuery)
+      : { docs: [] }
     const refundDocument = snapshots[0]
     const orderDocument = snapshots[1]
     const invoiceDocument = snapshots[2]
     const eventDocument = eventReference ? snapshots[3] : null
-    const returnDocuments = snapshots.slice(eventReference ? 4 : 3)
+    const returnDocument = returnReference
+      ? snapshots[eventReference ? 4 : 3]
+      : null
     if (!refundDocument.exists) return null
     if (eventDocument?.exists) return refundDocument.data()
 
@@ -145,6 +154,19 @@ async function applyCashfreeRefundStatus({
       refundAmountPaise > 0 &&
       Number.isSafeInteger(orderAmountPaise) &&
       refundAmountPaise === orderAmountPaise
+    const otherSuccessfulRefundPaise = successfulRefunds.docs.reduce((total, document) => {
+      if (document.ref.path === refundReference.path) return total
+      const saved = document.data()
+      return saved.paymentId === current.paymentId &&
+        String(saved.providerStatus || '').toUpperCase() === 'SUCCESS'
+        ? total + amountPaiseForRefund(saved)
+        : total
+    }, 0)
+    const cumulativeSuccessfulRefundPaise = providerStatus === 'SUCCESS'
+      ? otherSuccessfulRefundPaise + refundAmountPaise
+      : Number(order?.refundedAmountPaise || 0)
+    const isPaymentFullyRefunded = Number.isSafeInteger(orderAmountPaise) &&
+      cumulativeSuccessfulRefundPaise >= orderAmountPaise
     const isSuccessfulFullPrimaryRefund = providerStatus === 'SUCCESS' &&
       isPrimaryPayment && isFullRefund
     const shouldReleaseReservedInventory = isSuccessfulFullPrimaryRefund &&
@@ -276,13 +298,14 @@ async function applyCashfreeRefundStatus({
     if (isPrimaryPayment) {
       const isSuccess = providerStatus === 'SUCCESS'
       const nextPaymentStatus = isSuccess
-        ? isFullRefund ? 'Refunded' : 'Partially Refunded'
+        ? isPaymentFullyRefunded ? 'Refunded' : 'Partially Refunded'
         : TERMINAL_REFUND_FAILURES.has(providerStatus) || providerStatus === 'REQUEST_FAILED'
           ? 'Refund Action Required'
           : 'Refund Pending'
       transaction.update(orderReference, {
         paymentStatus: nextPaymentStatus,
-        ...(isSuccessfulFullPrimaryRefund ? { status: 'Refunded' } : {}),
+        ...(isPaymentFullyRefunded ? { status: 'Refunded' } : {}),
+        refundedAmountPaise: cumulativeSuccessfulRefundPaise,
         ...(shouldReleaseReservedInventory ? {
           inventoryState: 'released',
           refundInventoryIssue: inventoryIssues.join(' ').slice(0, 500),
@@ -301,7 +324,7 @@ async function applyCashfreeRefundStatus({
             ...invoice,
             payment: {
               ...(invoice.payment || {}),
-              status: isFullRefund ? 'Refunded' : 'Partially Refunded',
+              status: isPaymentFullyRefunded ? 'Refunded' : 'Partially Refunded',
             },
           },
           updatedAt: now,
@@ -309,13 +332,14 @@ async function applyCashfreeRefundStatus({
       }
     }
 
-    if (isSuccessfulFullPrimaryRefund) {
-      returnDocuments.forEach((returnDocument) => {
-        if (!returnDocument?.exists || returnDocument.data().status !== 'Refund Processing') return
-        const saved = returnDocument.data()
+    if (providerStatus === 'SUCCESS' && returnDocument?.exists) {
+      const saved = returnDocument.data()
+      if (['Refund Processing', 'Refund Action Required'].includes(saved.status)) {
         transaction.update(returnDocument.ref, {
           status: 'Completed',
           refundStatus: 'Completed',
+          providerRefundId: resolvedProviderRefundId,
+          refundedAmountPaise: refundAmountPaise,
           updatedAt: now,
           history: [...(saved.history || []), {
             status: 'Completed',
@@ -323,7 +347,22 @@ async function applyCashfreeRefundStatus({
             timestamp: now,
           }],
         })
-      })
+      }
+    } else if (TERMINAL_REFUND_FAILURES.has(providerStatus) && returnDocument?.exists) {
+      const saved = returnDocument.data()
+      if (saved.status === 'Refund Processing') {
+        transaction.update(returnDocument.ref, {
+          status: 'Refund Action Required',
+          refundStatus: 'Action Required',
+          providerRefundId: resolvedProviderRefundId,
+          updatedAt: now,
+          history: [...(saved.history || []), {
+            status: 'Refund Action Required',
+            note: `Cashfree reported refund status ${providerStatus}`,
+            timestamp: now,
+          }],
+        })
+      }
     }
     return {
       ...current,
@@ -359,17 +398,20 @@ async function markRefundActionRequired(refundReference, orderReference, payment
   })
 }
 
-async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
+async function requestVerifiedCashfreeRefund(orderReference, order, payment, options = {}) {
   const paymentId = String(payment?.cf_payment_id || '')
-  const amountPaise = Math.round(Number(payment?.payment_amount) * 100)
+  const paymentAmountPaise = Math.round(Number(payment?.payment_amount) * 100)
+  const amountPaise = Number(options.amountPaise || paymentAmountPaise)
+  const returnRequestId = String(options.returnRequestId || '')
   if (
     String(payment?.payment_status || '').toUpperCase() !== 'SUCCESS' || !paymentId ||
-    !Number.isSafeInteger(amountPaise) || amountPaise !== Number(order.totalPaise) ||
+    !Number.isSafeInteger(paymentAmountPaise) || paymentAmountPaise !== Number(order.totalPaise) ||
+    !Number.isSafeInteger(amountPaise) || amountPaise < 1 || amountPaise > paymentAmountPaise ||
     String(payment?.payment_currency || '').toUpperCase() !== 'INR' ||
     !order.cashfreeOrderId
   ) throw new Error('Cashfree payment is not eligible for refund.')
 
-  const identity = refundIdentity(order.cashfreeOrderId, paymentId, amountPaise)
+  const identity = refundIdentity(order.cashfreeOrderId, paymentId, amountPaise, returnRequestId)
   const refundReference = db.doc(`refunds/cashfree_${orderReference.id}_${identity.refundHash.slice(0, 12)}`)
   const now = new Date().toISOString()
   const requestLeaseUntil = new Date(Date.now() + 2 * 60 * 1000).toISOString()
@@ -383,7 +425,7 @@ async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
     const currentOrder = orderDocument.data()
     if (
       paymentId === currentOrder.transactionId &&
-      currentOrder.inventoryState === 'fulfilled' &&
+      currentOrder.inventoryState === 'fulfilled' && !returnRequestId &&
       currentOrder.status !== 'Returned'
     ) {
       const error = new Error(
@@ -410,6 +452,7 @@ async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
       idempotencyKey: identity.idempotencyKey,
       amountPaise,
       amount: amountPaise / 100,
+      ...(returnRequestId ? { returnRequestId } : {}),
       note,
       createdAt: existing?.createdAt || now,
       updatedAt: now,
@@ -419,14 +462,27 @@ async function requestVerifiedCashfreeRefund(orderReference, order, payment) {
       providerStatus: existing?.providerStatus || 'PENDING',
       refundScope: existing?.refundScope || (
         paymentId === currentOrder.transactionId
-          ? 'full-primary-payment'
+          ? amountPaise === paymentAmountPaise
+            ? 'full-primary-payment'
+            : 'partial-primary-payment'
           : 'secondary-payment'
       ),
       inventoryReconciliation: existing?.inventoryReconciliation || 'pending',
     }
     transaction.set(refundReference, initial, { merge: true })
     if (paymentId === currentOrder.transactionId) {
-      transaction.update(orderReference, { paymentStatus: 'Refund Pending', updatedAt: now })
+      const committedBefore = Number(currentOrder.refundCommittedAmountPaise || 0)
+      const committedAfter = existing ? committedBefore : committedBefore + amountPaise
+      if (!Number.isSafeInteger(committedAfter) || committedAfter > paymentAmountPaise) {
+        const error = new Error('The requested refund exceeds the remaining payment amount.')
+        error.code = 'refund-amount-exceeded'
+        throw error
+      }
+      transaction.update(orderReference, {
+        paymentStatus: 'Refund Pending',
+        refundCommittedAmountPaise: committedAfter,
+        updatedAt: now,
+      })
     }
     return {
       complete: false,

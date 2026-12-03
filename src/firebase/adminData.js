@@ -25,13 +25,17 @@ const auditRefundInventoryRecord = httpsCallable(
   adminFunctions,
   'auditRefundInventory',
 )
+const updateReturnRequestRecord = httpsCallable(
+  adminFunctions,
+  'updateReturnRequest',
+)
 
 const inventoryRequestId = () =>
   globalThis.crypto?.randomUUID?.() ||
   `inventory_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`
 
-export async function requestCashfreeRefund(orderId, paymentId = '') {
-  const result = await requestCashfreeRefundRecord({ orderId, paymentId })
+export async function requestCashfreeRefund(orderId, paymentId = '', returnRequestId = '') {
+  const result = await requestCashfreeRefundRecord({ orderId, paymentId, returnRequestId })
   return result.data
 }
 
@@ -47,6 +51,11 @@ export async function adjustInventory(productId, adjustment, requestId = invento
 
 export async function auditRefundInventory(limit = 100) {
   const result = await auditRefundInventoryRecord({ limit })
+  return result.data
+}
+
+export async function updateReturnRequest(returnId, action, options = {}) {
+  const result = await updateReturnRequestRecord({ returnId, action, options })
   return result.data
 }
 
