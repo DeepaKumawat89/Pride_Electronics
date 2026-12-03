@@ -8,6 +8,8 @@ const normalizedText = (value) => String(value || '').trim().toLowerCase()
 const GST_EXCLUSIVE_PRICING_MODEL = 'gst-exclusive-v1'
 const MINIMUM_ORDER_VALUE = 100
 const MINIMUM_ORDER_MESSAGE = 'Minimum order value is ₹100 (excluding GST and delivery charges).'
+const minimumOrderAmountIsMet = (taxableSubtotal, minimumOrderEnabled = true) =>
+  !minimumOrderEnabled || Number(taxableSubtotal) >= MINIMUM_ORDER_VALUE
 const MINIMUM_ORDER_QUANTITIES = Object.freeze([1, 2, 5, 10, 20, 50, 100])
 const DELIVERY_METHOD_ALIASES = Object.freeze({
   'office-pickup': 'office_pickup',
@@ -203,6 +205,7 @@ function calculateOrderQuote({
   taxSettings = {},
   deliveryId = '',
   supplyType = 'intra-state',
+  minimumOrderEnabled = true,
 }) {
   const normalizedSupplyType = supplyType === 'inter-state'
     ? 'inter-state'
@@ -407,7 +410,7 @@ function calculateOrderQuote({
   const taxableSubtotal = roundMoney(
     quotedItems.reduce((sum, item) => sum + item.taxableValue, 0),
   )
-  if (taxableSubtotal < MINIMUM_ORDER_VALUE) {
+  if (!minimumOrderAmountIsMet(taxableSubtotal, minimumOrderEnabled)) {
     const error = new Error(MINIMUM_ORDER_MESSAGE)
     error.code = 'minimum-order-not-met'
     throw error
@@ -516,7 +519,7 @@ function calculateOrderQuote({
   }
 }
 
-function payableAmountPaiseForQuote(quote = {}) {
+function payableAmountPaiseForQuote(quote = {}, minimumOrderEnabled = true) {
   const sellingSubtotal = roundMoney(quote.sellingSubtotal)
   const couponDiscount = roundMoney(quote.couponDiscount)
   const taxableSubtotal = roundMoney(quote.taxableSubtotal)
@@ -610,7 +613,7 @@ function payableAmountPaiseForQuote(quote = {}) {
   if (
     values.some((value) => !Number.isFinite(value) || value < 0) ||
     items.length < 1 ||
-    taxableSubtotal < MINIMUM_ORDER_VALUE ||
+    !minimumOrderAmountIsMet(taxableSubtotal, minimumOrderEnabled) ||
     invalidItem ||
     itemTaxableSubtotal !== taxableSubtotal ||
     itemTaxTotal !== productTax ||

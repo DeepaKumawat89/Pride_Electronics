@@ -521,6 +521,7 @@ export default function UserApp({
   onCustomerAuthenticated,
   onBeSellerClick,
 }) {
+  const minimumOrderEnabled = adminSettings.minimumOrderEnabled !== false
   const cart = useCart(null, products)
   const taxonomyRoutes = useMemo(
     () => buildTaxonomyRoutes(categories, subcategories),
@@ -2333,6 +2334,7 @@ export default function UserApp({
           checkoutMode={isBuyNowCheckout ? 'buy-now' : 'cart'}
           shippingSettings={shippingSettings}
           taxSettings={invoiceSettings.tax}
+          minimumOrderEnabled={minimumOrderEnabled}
           storeName={adminSettings.store.name}
           initialDraft={checkoutDraft}
           onDraftChange={persistCheckoutDraft}
@@ -2558,6 +2560,7 @@ export default function UserApp({
             onLogout={handleLogout}
             shippingSettings={shippingSettings}
             invoiceSettings={invoiceSettings}
+            minimumOrderEnabled={minimumOrderEnabled}
           />
         </Suspense>
       )}

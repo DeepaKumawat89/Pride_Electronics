@@ -1838,6 +1838,8 @@ function App() {
   const [invoiceSettingsError, setInvoiceSettingsError] = useState('')
   const [adminSettings, setAdminSettings] = useState(() => ({
     ...initialAdminSettings,
+    minimumOrderEnabled:
+      storefrontCache?.storefront?.minimumOrderEnabled !== false,
     store: { ...initialAdminSettings.store, ...(storefrontCache?.storefront?.store || {}) },
     payment: { ...initialAdminSettings.payment, ...(storefrontCache?.storefront?.payment || {}) },
   }))
@@ -1999,6 +2001,7 @@ function App() {
       setAdminSettings((current) =>
         keepCurrentIfUnchanged(current, {
           ...current,
+          minimumOrderEnabled: value?.minimumOrderEnabled !== false,
           store: { ...initialAdminSettings.store, ...(value?.store || {}) },
           payment: { ...initialAdminSettings.payment, ...(value?.payment || {}) },
         }),
@@ -2037,6 +2040,15 @@ function App() {
 
     let active = true
     let lastHomepageRefreshAt = storefrontCache?.homepageUpdatedAt || 0
+    const unsubscribeStorefront = subscribeToSetting(
+      'storefront',
+      (value) => {
+        if (!active) return
+        applyStorefront(value)
+        updateStorefrontCache({ storefront: value })
+      },
+      reportStorefrontError,
+    )
 
     const applyHomepageValues = ([
       coupons,
@@ -2093,6 +2105,7 @@ function App() {
     }
     return () => {
       active = false
+      unsubscribeStorefront()
       scheduler.cancel()
     }
   }, [activePortal, adminAuthenticated, storefrontCache])
@@ -2223,7 +2236,10 @@ function App() {
         subscribeToCollection('reviews', setAdminReviews, noop, { sort: true }),
         subscribeToSetting(
           'admin',
-          (value) => setAdminSettings(mergeSetting(initialAdminSettings, value)),
+          (value) => setAdminSettings((current) => ({
+            ...mergeSetting(initialAdminSettings, value),
+            minimumOrderEnabled: current.minimumOrderEnabled,
+          })),
           noop,
         ),
         subscribeToSetting(
@@ -2299,6 +2315,22 @@ function App() {
     setMaintenanceEnabled(savedEnabled)
     setMaintenanceError('')
     return savedEnabled
+  }
+
+  const updateMinimumOrderEnabled = async (enabled) => {
+    const normalizedEnabled = enabled === true
+    await saveSetting('storefront', { minimumOrderEnabled: normalizedEnabled })
+    setAdminSettings((current) => ({
+      ...current,
+      minimumOrderEnabled: normalizedEnabled,
+    }))
+    updateStorefrontCache({
+      storefront: {
+        ...(storefrontMemoryCache?.storefront || {}),
+        minimumOrderEnabled: normalizedEnabled,
+      },
+    })
+    return normalizedEnabled
   }
 
   const updateReturnPolicyDefaults = async (defaults) => {
@@ -2949,6 +2981,7 @@ function App() {
             maintenanceEnabled={maintenanceEnabled}
             maintenanceLoading={maintenanceLoading}
             maintenanceError={maintenanceError}
+            minimumOrderEnabled={adminSettings.minimumOrderEnabled !== false}
             onAddProduct={handleAddProduct}
             onUpdateProduct={handleUpdateProduct}
             onDeleteProduct={handleDeleteProduct}
@@ -2972,6 +3005,7 @@ function App() {
             onUpdateMarketingSettings={updateMarketingSettings}
             onUpdateInvoiceSettings={updateInvoiceSettings}
             onUpdateMaintenance={handleUpdateMaintenance}
+            onUpdateMinimumOrderEnabled={updateMinimumOrderEnabled}
             onUpdateReturnPolicyDefaults={updateReturnPolicyDefaults}
           />
         </Suspense>

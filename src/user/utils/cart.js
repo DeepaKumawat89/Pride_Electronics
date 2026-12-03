@@ -4,6 +4,10 @@ export const FREE_SHIPPING_THRESHOLD = 0
 export const STANDARD_SHIPPING_CHARGE = 80
 export const MINIMUM_ORDER_VALUE = 100
 export const MINIMUM_ORDER_MESSAGE = `Minimum order value is ₹${MINIMUM_ORDER_VALUE} (excluding GST and delivery charges).`
+export const minimumOrderAmountIsMet = (
+  taxableSubtotal,
+  minimumOrderEnabled = true,
+) => !minimumOrderEnabled || Number(taxableSubtotal) >= MINIMUM_ORDER_VALUE
 
 const DEFAULT_TAX_RATE = 18
 const SHIPPING_TAX_TREATMENTS = ['fixed', 'product-rates', 'exempt']
@@ -119,11 +123,11 @@ const hasInvalidShippingTax = (pricing) => {
     : roundMoney(sumField(breakdown, 'taxableValue')) !== pricing.shipping
 }
 
-const hasInvalidTotals = (pricing, gatewayAmount) => {
+const hasInvalidTotals = (pricing, gatewayAmount, minimumOrderEnabled) => {
   const expectedTotal = roundMoney(pricing.taxableSubtotal + pricing.shipping + pricing.tax)
   const expectedTotalPaise = toPaymentAmount(expectedTotal)
   return (
-    pricing.taxableSubtotal < MINIMUM_ORDER_VALUE ||
+    !minimumOrderAmountIsMet(pricing.taxableSubtotal, minimumOrderEnabled) ||
     pricing.taxableSubtotal !== roundMoney(pricing.sellingSubtotal - pricing.couponDiscount) ||
     pricing.tax !== roundMoney(pricing.productTax + pricing.shippingTax) ||
     pricing.tax !== roundMoney(pricing.cgst + pricing.sgst + pricing.igst) ||
@@ -135,7 +139,11 @@ const hasInvalidTotals = (pricing, gatewayAmount) => {
 }
 
 /** Rebuilds pricing from a server quote and throws if any figure is inconsistent. */
-export function authoritativePricingFromQuote(quote = {}, gatewayAmount) {
+export function authoritativePricingFromQuote(
+  quote = {},
+  gatewayAmount,
+  minimumOrderEnabled = true,
+) {
   const pricing = {
     sellingSubtotal: roundMoney(quote.sellingSubtotal),
     taxableSubtotal: roundMoney(quote.taxableSubtotal),
@@ -176,7 +184,7 @@ export function authoritativePricingFromQuote(quote = {}, gatewayAmount) {
     monetaryValues.some((value) => !Number.isFinite(value) || value < 0) ||
     hasInvalidLineTaxes(pricing) ||
     hasInvalidShippingTax(pricing) ||
-    hasInvalidTotals(pricing, gatewayAmount)
+    hasInvalidTotals(pricing, gatewayAmount, minimumOrderEnabled)
   ) {
     throw new Error(CHECKOUT_ERROR)
   }

@@ -86,16 +86,16 @@ const sections = [
     content: (
       <>
         <p>
-          The minimum order value is a <strong>₹100 product subtotal</strong>,
-          excluding GST and delivery charges. The checkout validates this
-          minimum against the eligible product subtotal after applicable
-          discounts.
+          When enabled by the store administrator, the minimum order value is a
+          <strong> ₹100 product subtotal</strong>, excluding GST and delivery
+          charges. Checkout validates this minimum against the eligible product
+          subtotal after applicable discounts.
         </p>
         <p>
           GST, delivery charges, or amounts payable directly to a third-party
-          delivery provider do not count toward the ₹100 minimum. The website
-          will not permit order placement when the applicable product subtotal
-          is below the minimum.
+          delivery provider do not count toward the ₹100 minimum. While the
+          setting is enabled, the website will not permit order placement when
+          the applicable product subtotal is below the minimum.
         </p>
       </>
     ),

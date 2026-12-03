@@ -37,7 +37,7 @@ import { getProductMinimumOrderQuantity } from '../../../utils/productMoq'
 import {
   calculateCartPricing,
   MINIMUM_ORDER_MESSAGE,
-  MINIMUM_ORDER_VALUE,
+  minimumOrderAmountIsMet,
 } from '../../utils/cart'
 import {
   getAddressValidationError,
@@ -490,6 +490,7 @@ export default function AccountPanel({
   onSetDefaultPayment,
   shippingSettings = initialShippingSettings,
   invoiceSettings = initialInvoiceSettings,
+  minimumOrderEnabled = true,
 }) {
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [mobileProfileDetailsOpen, setMobileProfileDetailsOpen] = useState(false)
@@ -734,6 +735,7 @@ export default function AccountPanel({
                     onCheckout={onCheckout}
                     shippingSettings={shippingSettings}
                     taxSettings={invoiceSettings.tax}
+                    minimumOrderEnabled={minimumOrderEnabled}
                   />
                 )}
                 {section === 'address' && (
@@ -1694,6 +1696,7 @@ function CartSection({
   onCheckout,
   shippingSettings,
   taxSettings,
+  minimumOrderEnabled,
 }) {
   const [coupon, setCoupon] = useState('')
   const [appliedCoupon, setAppliedCoupon] = useState('')
@@ -1718,7 +1721,10 @@ function CartSection({
       quantity > Number(product.stock) ||
       !hasValidPrice(product.price),
   )
-  const minimumOrderNotMet = pricing.taxableSubtotal < MINIMUM_ORDER_VALUE
+  const minimumOrderNotMet = !minimumOrderAmountIsMet(
+    pricing.taxableSubtotal,
+    minimumOrderEnabled,
+  )
   const couponApplied = pricing.coupon.status === 'applied'
 
   const applyCoupon = () => {

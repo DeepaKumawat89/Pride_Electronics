@@ -2,6 +2,7 @@ import { publicBusinessInformation } from './business.js'
 import { INITIAL_RETURN_POLICY_DEFAULTS } from '../utils/productReturnPolicy.js'
 
 export const initialAdminSettings = {
+  minimumOrderEnabled: true,
   store: {
     name: publicBusinessInformation.brandName,
     registeredTradeName: publicBusinessInformation.registeredTradeName,

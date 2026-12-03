@@ -27,7 +27,7 @@ import {
 import {
   calculateCartPricing,
   MINIMUM_ORDER_MESSAGE,
-  MINIMUM_ORDER_VALUE,
+  minimumOrderAmountIsMet,
 } from '../../utils/cart'
 import { getAddressValidationError, normalizeAddress } from '../../utils/address'
 import { getIndianStateCode } from '../../utils/indianLocations'
@@ -764,6 +764,7 @@ export default function CheckoutPage({
   checkoutMode = 'cart',
   shippingSettings = initialShippingSettings,
   taxSettings = initialInvoiceSettings.tax,
+  minimumOrderEnabled = true,
   initialDraft = null,
   onDraftChange,
 }) {
@@ -912,7 +913,10 @@ export default function CheckoutPage({
     deliveryId,
   )
   const checkoutTotal = pricing.total
-  const minimumOrderNotMet = pricing.taxableSubtotal < MINIMUM_ORDER_VALUE
+  const minimumOrderNotMet = !minimumOrderAmountIsMet(
+    pricing.taxableSubtotal,
+    minimumOrderEnabled,
+  )
 
   const { minimumQuantityError, hasUnavailableItems } = useMemo(() => {
     const violation = items.find(({ product, quantity }) => !productMeetsMinimumOrderQuantity(product, quantity))

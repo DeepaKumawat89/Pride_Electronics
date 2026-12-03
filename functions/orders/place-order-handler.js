@@ -144,15 +144,18 @@ async function placeOrderHandler(request) {
     }
     const invoiceSettingsReference = db.doc('settings/invoice')
     const shippingSettingsReference = db.doc('settings/shipping')
+    const storefrontSettingsReference = db.doc('settings/storefront')
     const userReference = db.doc(`users/${uid}`)
     const [
       invoiceSettingsDocument,
       shippingSettingsDocument,
+      storefrontSettingsDocument,
       userDocument,
     ] =
       await Promise.all([
         transaction.get(invoiceSettingsReference),
         transaction.get(shippingSettingsReference),
+        transaction.get(storefrontSettingsReference),
         transaction.get(userReference),
       ])
     if (!invoiceSettingsDocument.exists) {
@@ -236,6 +239,8 @@ async function placeOrderHandler(request) {
         taxSettings,
         deliveryId: submittedOrder.deliveryId,
         supplyType: supplyTypeFor(taxSettings, shippingAddress),
+        minimumOrderEnabled:
+          storefrontSettingsDocument.data()?.minimumOrderEnabled !== false,
       })
     } catch (error) {
       throw checkoutError(error)

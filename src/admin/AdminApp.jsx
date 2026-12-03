@@ -43,6 +43,7 @@ export default function AdminApp({
   maintenanceEnabled = false,
   maintenanceLoading = false,
   maintenanceError = '',
+  minimumOrderEnabled = true,
   onAddProduct,
   onUpdateProduct,
   onDeleteProduct,
@@ -66,6 +67,7 @@ export default function AdminApp({
   onUpdateMarketingSettings,
   onUpdateInvoiceSettings,
   onUpdateMaintenance,
+  onUpdateMinimumOrderEnabled,
   onUpdateReturnPolicyDefaults,
 }) {
   const {
@@ -300,7 +302,9 @@ export default function AdminApp({
           maintenanceEnabled={maintenanceEnabled}
           maintenanceLoading={maintenanceLoading}
           maintenanceError={maintenanceError}
+          minimumOrderEnabled={minimumOrderEnabled}
           onUpdateMaintenance={onUpdateMaintenance}
+          onUpdateMinimumOrderEnabled={onUpdateMinimumOrderEnabled}
           returnPolicyDefaults={returnPolicyDefaults}
           onUpdateReturnPolicyDefaults={onUpdateReturnPolicyDefaults}
         />
