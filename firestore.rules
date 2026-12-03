@@ -350,6 +350,21 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /productModelNumbers/{modelKey} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasOnly([
+          'productId', 'normalizedModelNumber'
+        ]) &&
+        request.resource.data.productId is string &&
+        request.resource.data.productId.size() > 0 &&
+        request.resource.data.productId.size() <= 200 &&
+        request.resource.data.normalizedModelNumber is string &&
+        request.resource.data.normalizedModelNumber.size() > 0 &&
+        request.resource.data.normalizedModelNumber.size() <= 200;
+      allow delete: if isAdmin();
+    }
+
     match /categories/{categoryId} {
       allow read: if true;
       allow write: if isAdmin();

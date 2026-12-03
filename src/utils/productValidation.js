@@ -5,6 +5,55 @@ const HSN_CODE_PATTERN = /^\d{8}$/
 const MINIMUM_ORDER_QUANTITIES = [1, 2, 5, 10, 20, 50, 100]
 
 const cleanText = (value) => String(value ?? '').trim()
+const REUSABLE_MODEL_NUMBERS = new Set(['na', 'n/a'])
+
+export const normalizeProductModelNumber = (value) => cleanText(value).toLowerCase()
+
+export const isReusableProductModelNumber = (value) =>
+  REUSABLE_MODEL_NUMBERS.has(normalizeProductModelNumber(value))
+
+export const productModelNumberClaimId = (value) => {
+  const normalized = normalizeProductModelNumber(value)
+  if (!normalized || isReusableProductModelNumber(normalized)) return ''
+  const bytes = new TextEncoder().encode(normalized)
+  const encoded = btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .replace(/=+$/u, '')
+  return `model_${encoded}`
+}
+
+export function findDuplicateProductModelNumbers(products = []) {
+  const groups = new Map()
+  products.forEach((product) => {
+    const normalized = normalizeProductModelNumber(product?.modelNumber)
+    if (!normalized || isReusableProductModelNumber(normalized)) return
+    groups.set(normalized, [...(groups.get(normalized) || []), product])
+  })
+  return [...groups.entries()]
+    .filter(([, matches]) => matches.length > 1)
+    .map(([normalized, matches]) => ({
+      normalized,
+      modelNumber: cleanText(matches[0]?.modelNumber),
+      products: matches,
+    }))
+}
+
+export function productModelNumberExists(products = [], modelNumber, currentProductId = '') {
+  const normalized = normalizeProductModelNumber(modelNumber)
+  if (!normalized || isReusableProductModelNumber(normalized)) return false
+  return products.some((product) =>
+    String(product?.id || '') !== String(currentProductId || '') &&
+    normalizeProductModelNumber(product?.modelNumber) === normalized,
+  )
+}
+
+export function assertUniqueProductModelNumber(products, modelNumber, currentProductId = '') {
+  if (!productModelNumberExists(products, modelNumber, currentProductId)) return
+  const error = new Error('This model number already exists. Use a unique model number.')
+  error.code = 'duplicate-model-number'
+  throw error
+}
 
 export const isValidDecimalInput = (value, { allowZero = true } = {}) => {
   const text = cleanText(value)

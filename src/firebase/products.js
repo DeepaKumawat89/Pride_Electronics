@@ -19,6 +19,9 @@ import { slugify } from '../utils/slugify'
 import {
   assertValidHsnCode,
   assertValidProductForCreate,
+  assertUniqueProductModelNumber,
+  normalizeProductModelNumber,
+  productModelNumberClaimId,
 } from '../utils/productValidation'
 import {
   assertUniqueSkuSequence,
@@ -31,6 +34,19 @@ import { protectProductInventory } from '../admin/utils/productInventoryProtecti
 const productsCollection = collection(db, 'products')
 const publicProductsCollection = liteCollection(publicDb, 'products')
 const productSkuCounterReference = doc(db, 'skuCounters', 'products')
+const productModelNumbersCollection = collection(db, 'productModelNumbers')
+
+const modelNumberClaimReference = (modelNumber) => {
+  const claimId = productModelNumberClaimId(modelNumber)
+  return claimId ? doc(productModelNumbersCollection, claimId) : null
+}
+
+const assertAvailableModelNumberClaim = (snapshot, productId) => {
+  if (!snapshot?.exists() || snapshot.data()?.productId === productId) return
+  const error = new Error('This model number already exists. Use a unique model number.')
+  error.code = 'duplicate-model-number'
+  throw error
+}
 
 const publicProduct = (data, id) => ({
   ...data,
@@ -319,18 +335,25 @@ export async function createProduct(product) {
     ? doc(productsCollection, String(productToCreate.id))
     : doc(productsCollection)
   const existingProducts = (await getDocs(productsCollection)).docs.map(
-    (snapshotDocument) => snapshotDocument.data(),
+    (snapshotDocument) => ({
+      ...snapshotDocument.data(),
+      id: snapshotDocument.id,
+    }),
   )
+  assertUniqueProductModelNumber(existingProducts, productToCreate.modelNumber)
   const highestExistingSequence = getHighestSkuSequence(existingProducts)
+  const modelNumberReference = modelNumberClaimReference(productToCreate.modelNumber)
 
   return runTransaction(db, async (transaction) => {
-    const [counterSnapshot, productSnapshot] = await Promise.all([
+    const [counterSnapshot, productSnapshot, modelNumberSnapshot] = await Promise.all([
       transaction.get(productSkuCounterReference),
       transaction.get(productReference),
+      modelNumberReference ? transaction.get(modelNumberReference) : null,
     ])
     if (productSnapshot.exists()) {
       throw new Error('A product with this Firestore ID already exists.')
     }
+    assertAvailableModelNumberClaim(modelNumberSnapshot, productReference.id)
     const counterSequence = counterSnapshot.exists()
       ? Number(counterSnapshot.data().lastSequence) || 0
       : 0
@@ -338,6 +361,7 @@ export async function createProduct(product) {
     const savedProduct = {
       ...productToCreate,
       id: productReference.id,
+      modelNumber: String(productToCreate.modelNumber || '').trim(),
       sku: createProductSku(
         productToCreate.sku,
         productToCreate.category,
@@ -354,6 +378,12 @@ export async function createProduct(product) {
     )
     assertValidProductForCreate(savedProduct)
     transaction.set(productSkuCounterReference, { lastSequence: nextSequence })
+    if (modelNumberReference) {
+      transaction.set(modelNumberReference, {
+        productId: productReference.id,
+        normalizedModelNumber: normalizeProductModelNumber(savedProduct.modelNumber),
+      })
+    }
     transaction.set(productReference, serializeProduct(savedProduct))
     return savedProduct
   })
@@ -373,6 +403,19 @@ export async function saveProduct(product) {
       id: snapshotDocument.id,
     }),
   )
+  const existingProduct = existingProducts.find(
+    (item) => String(item.id) === String(product.id),
+  )
+  const currentModelNumber = existingProduct?.modelNumber || ''
+  const requestedModelNumber = Object.prototype.hasOwnProperty.call(product, 'modelNumber')
+    ? product.modelNumber
+    : currentModelNumber
+  const modelNumberChanged =
+    normalizeProductModelNumber(requestedModelNumber) !==
+    normalizeProductModelNumber(currentModelNumber)
+  if (modelNumberChanged) {
+    assertUniqueProductModelNumber(existingProducts, requestedModelNumber, product.id)
+  }
   if (Object.prototype.hasOwnProperty.call(product, 'sku')) {
     assertUniqueSkuSequence(product.sku, existingProducts, product.id)
   }
@@ -380,8 +423,29 @@ export async function saveProduct(product) {
     const snapshot = await transaction.get(productReference)
     if (!snapshot.exists()) throw new Error('Product not found.')
     const existingProduct = snapshot.data()
+    const savedModelNumber = Object.prototype.hasOwnProperty.call(product, 'modelNumber')
+      ? String(product.modelNumber || '').trim()
+      : existingProduct.modelNumber
+    const storedModelNumberChanged =
+      normalizeProductModelNumber(savedModelNumber) !==
+      normalizeProductModelNumber(existingProduct.modelNumber)
+    const nextModelNumberReference = storedModelNumberChanged
+      ? modelNumberClaimReference(savedModelNumber)
+      : null
+    const previousModelNumberReference = storedModelNumberChanged
+      ? modelNumberClaimReference(existingProduct.modelNumber)
+      : null
+    const [nextModelNumberSnapshot, previousModelNumberSnapshot] = await Promise.all([
+      nextModelNumberReference ? transaction.get(nextModelNumberReference) : null,
+      previousModelNumberReference &&
+        previousModelNumberReference.path !== nextModelNumberReference?.path
+        ? transaction.get(previousModelNumberReference)
+        : null,
+    ])
+    assertAvailableModelNumberClaim(nextModelNumberSnapshot, productReference.id)
     const savedProduct = {
       ...protectProductInventory(existingProduct, product),
+      modelNumber: savedModelNumber,
       slug: existingProduct.slug || await uniqueProductSlug(
         transaction,
         slugify(product.name || existingProduct.name) || 'product',
@@ -403,6 +467,19 @@ export async function saveProduct(product) {
     savedProduct.updatedAt = productContentChanged(existingProduct, mergedProduct)
       ? new Date().toISOString()
       : existingProduct.updatedAt
+    if (nextModelNumberReference) {
+      transaction.set(nextModelNumberReference, {
+        productId: productReference.id,
+        normalizedModelNumber: normalizeProductModelNumber(savedModelNumber),
+      })
+    }
+    if (
+      previousModelNumberReference &&
+      previousModelNumberReference.path !== nextModelNumberReference?.path &&
+      previousModelNumberSnapshot?.data()?.productId === productReference.id
+    ) {
+      transaction.delete(previousModelNumberReference)
+    }
     transaction.set(
       productReference,
       serializeProductUpdate(savedProduct),
@@ -435,6 +512,12 @@ export async function removeProduct(productId) {
       transaction.get(productReference),
     ])
     if (!productSnapshot.exists()) throw new Error('Product not found.')
+    const modelNumberReference = modelNumberClaimReference(
+      productSnapshot.data().modelNumber,
+    )
+    const modelNumberSnapshot = modelNumberReference
+      ? await transaction.get(modelNumberReference)
+      : null
     const counterSequence = counterSnapshot.exists()
       ? Number(counterSnapshot.data().lastSequence) || 0
       : 0
@@ -445,6 +528,9 @@ export async function removeProduct(productId) {
       transaction.set(productSkuCounterReference, {
         lastSequence: Math.max(highestExistingSequence, counterSequence),
       })
+    }
+    if (modelNumberSnapshot?.data()?.productId === productReference.id) {
+      transaction.delete(modelNumberReference)
     }
     transaction.delete(productReference)
   })

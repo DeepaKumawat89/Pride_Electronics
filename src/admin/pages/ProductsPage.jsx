@@ -35,8 +35,10 @@ import {
   validatePricingTiers,
 } from '../../utils/productPricing'
 import {
+  findDuplicateProductModelNumbers,
   isValidDecimalInput,
   isValidHsnCode,
+  productModelNumberExists,
   roundToTwoDecimals,
 } from '../../utils/productValidation'
 import { MINIMUM_ORDER_QUANTITY_OPTIONS } from '../../utils/productMoq'
@@ -229,7 +231,11 @@ const validateProductForm = ({
   if (!MINIMUM_ORDER_QUANTITY_OPTIONS.includes(Number(form.minimumOrderQuantity))) {
     errors.minimumOrderQuantity = 'Select a valid minimum order quantity.'
   }
-  if (!form.modelNumber.trim()) errors.modelNumber = 'Model number is required.'
+  if (!form.modelNumber.trim()) {
+    errors.modelNumber = 'Model number is required.'
+  } else if (productModelNumberExists(products, form.modelNumber, editingProduct?.id)) {
+    errors.modelNumber = 'This model number already exists. Use a unique model number.'
+  }
   if (!parseList(form.specs).length) errors.specs = 'Add at least one technical specification.'
   if (!Number.isInteger(Number(form.lowStockThreshold)) || Number(form.lowStockThreshold) < 0) {
     errors.lowStockThreshold = 'Threshold must be a non-negative whole number.'
@@ -304,14 +310,15 @@ function FormSectionTitle({ title }) {
   )
 }
 
-function FormField({ label, required = false, error = '', hint = '', wide, children }) {
+function FormField({ label, required = false, error = '', warning = '', hint = '', wide, children }) {
   return (
     <label className={wide ? 'sm:col-span-2' : ''}>
       <span className="mb-2 block text-[9px] font-extrabold text-slate-500">
         {label}{required && <span className="ml-0.5 text-red-600" aria-hidden="true">*</span>}
       </span>
       {children}
-      {hint && !error && <span className="mt-1.5 block text-[9px] font-medium text-slate-400">{hint}</span>}
+      {warning && !error && <span role="alert" className="mt-1.5 block text-[9px] font-bold text-amber-700">{warning}</span>}
+      {hint && !error && !warning && <span className="mt-1.5 block text-[9px] font-medium text-slate-400">{hint}</span>}
       {error && <span role="alert" className="mt-1.5 block text-[9px] font-bold text-red-600">{error}</span>}
     </label>
   )
@@ -768,6 +775,17 @@ export default function ProductsPage({
   )
 
   const productFormOpen = creatingProduct || Boolean(editingProduct)
+  const duplicateModelNumberWarning = productModelNumberExists(
+    products,
+    form.modelNumber,
+    editingProduct?.id,
+  )
+    ? 'This model number already exists. Use a unique model number.'
+    : ''
+  const existingModelNumberDuplicates = useMemo(
+    () => findDuplicateProductModelNumbers(products),
+    [products],
+  )
   const generatedSkuPrefix = selectedCategory && selectedSubcategory
     ? `PC-${createSkuSegment(selectedCategory.name)}-${createSkuSegment(selectedSubcategory.name)}`
     : ''
@@ -1047,7 +1065,11 @@ export default function ProductsPage({
         closeProductForm()
       }
     } catch (error) {
-      setSaveError(error?.message || 'Unable to save the product to Firestore.')
+      if (error?.code === 'duplicate-model-number') {
+        setFormErrors((current) => ({ ...current, modelNumber: error.message }))
+      } else {
+        setSaveError(error?.message || 'Unable to save the product to Firestore.')
+      }
     } finally {
       submitInProgress.current = false
       setSaving(false)
@@ -1194,6 +1216,17 @@ export default function ProductsPage({
               </>
             }
           />
+
+          {existingModelNumberDuplicates.length > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-[10px] leading-5 text-amber-800">
+              <strong className="block font-extrabold">Existing duplicate model numbers</strong>
+              {existingModelNumberDuplicates.map((group) => (
+                <span key={group.normalized} className="block">
+                  {group.modelNumber}: {group.products.map((product) => product.name || product.id).join(', ')}
+                </span>
+              ))}
+            </div>
+          )}
 
           <div className="flex gap-2 overflow-x-auto pb-2">
             {categoryTabs.map((item) => {
@@ -1392,8 +1425,26 @@ export default function ProductsPage({
             />
 
             <FormSectionTitle title="Technical Specifications" />
-            <FormField label="Model Number" required error={formErrors.modelNumber}>
-              <input required {...field('modelNumber')} className={INPUT_CLASS} />
+            <FormField
+              label="Model Number"
+              required
+              error={formErrors.modelNumber}
+              warning={duplicateModelNumberWarning}
+              hint="NA and N/A may be reused for local products."
+            >
+              <input
+                required
+                value={form.modelNumber || ''}
+                onChange={(event) => {
+                  setForm((current) => ({ ...current, modelNumber: event.target.value }))
+                  setFormErrors((current) => {
+                    const next = { ...current }
+                    delete next.modelNumber
+                    return next
+                  })
+                }}
+                className={INPUT_CLASS}
+              />
             </FormField>
             <FormField label="Technical Specifications (comma separated)" required error={formErrors.specs} wide>
               <textarea required {...field('specs')} className={`${INPUT_CLASS} min-h-20 py-3`} />
