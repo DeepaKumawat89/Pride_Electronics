@@ -4,30 +4,17 @@ import {
   RotateCcw,
 } from 'lucide-react'
 import { EmptyState, PageHeader, StatCard } from '../components/ui/AdminUI'
-import { createPaymentRecords } from '../utils/payments'
+import {
+  createPaymentRecords,
+  formatAdminDateTime,
+} from '../utils/payments'
 
 const paymentTone = {
   Successful: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  Failed: 'bg-red-50 text-red-700 ring-red-200',
-  Cancelled: 'bg-slate-100 text-slate-600 ring-slate-200',
-  Pending: 'bg-amber-50 text-amber-700 ring-amber-200',
   Refunded: 'bg-violet-50 text-violet-700 ring-violet-200',
   'Refund Pending': 'bg-amber-50 text-amber-700 ring-amber-200',
   'Refund Action Required': 'bg-red-50 text-red-700 ring-red-200',
   'Partially Refunded': 'bg-sky-50 text-sky-700 ring-sky-200',
-}
-
-const formatDate = (value) => {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime())
-    ? value || 'Not available'
-    : date.toLocaleString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
 }
 
 export default function PaymentsPage({
@@ -110,7 +97,7 @@ export default function PaymentsPage({
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((payment) => (
                   <tr key={payment.rowId} className="transition hover:bg-[#fafcf9]">
-                    <td className="px-5 py-4 font-mono text-[9px] font-bold text-[#397a4a]">{payment.transactionId || 'Not verified'}</td>
+                    <td className="px-5 py-4 font-mono text-[9px] font-bold text-[#397a4a]">{payment.transactionId}</td>
                     <td className="px-5 py-4 text-[9px] font-extrabold text-slate-700">{payment.orderId}</td>
                     <td className="px-5 py-4"><strong className="block text-[10px] text-slate-800">{payment.customer}</strong><span className="mt-1 block text-[8px] text-slate-400">{payment.email}</span></td>
                     <td className="px-5 py-4 text-xs font-extrabold text-slate-900">{payment.amount}</td>
@@ -122,12 +109,12 @@ export default function PaymentsPage({
                           <strong className="block break-all font-mono text-slate-700">Cashfree: {refund.providerRefundId || refund.cf_refund_id || 'Pending'}</strong>
                           {refund.refundId && <span className="block break-all font-mono">Merchant: {refund.refundId}</span>}
                           <span>{refund.status || refund.providerStatus || 'Pending'} · {formatAdminRefundAmount(refund)}</span>
-                          <span className="block">{formatDate(refund.refundProcessedAt || refund.processed_at || refund.updatedAt || refund.createdAt)}</span>
+                          <span className="block">{formatAdminDateTime(refund.refundProcessedAt || refund.processed_at || refund.updatedAt || refund.createdAt)}</span>
                           {refund.refundArn && <span className="block break-all font-mono">ARN {refund.refundArn}</span>}
                         </div>
                       )) : <span className="text-[8px] text-slate-400">None</span>}
                     </td>
-                    <td className="px-5 py-4 text-[9px] font-semibold text-slate-500">{formatDate(payment.date)}</td>
+                    <td className="px-5 py-4 text-[9px] font-semibold text-slate-500">{formatAdminDateTime(payment.date)}</td>
                   </tr>
                 ))}
               </tbody>

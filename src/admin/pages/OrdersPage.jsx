@@ -20,6 +20,7 @@ import { formatAdminCurrency, getInitials, statusTone } from '../utils/adminForm
 import { getOrderDeliverySnapshot } from '../../utils/orderDelivery'
 import { getOrderDisplayId } from '../../utils/orderIdentifiers'
 import { getOrderPlacedMoment, getStatusMoment } from '../../utils/orderTimestamps'
+import { isBackendVerifiedPayment } from '../utils/payments'
 
 const COPY_FEEDBACK_MS = 1800
 const PRODUCT_CHIP_LIMIT = 2
@@ -330,7 +331,7 @@ export default function OrdersPage({
   // Admin status and display id are resolved once per order, not per use.
   const entries = useMemo(
     () =>
-      orders.map((order) => ({
+      orders.filter(isBackendVerifiedPayment).map((order) => ({
         order,
         adminStatus: statusForAdmin(order.status),
         displayId: getOrderDisplayId(order),
@@ -392,14 +393,14 @@ export default function OrdersPage({
     <div className="space-y-6">
       <PageHeader
         eyebrow="Fulfillment centre"
-        title={`${orders.length} customer orders`}
+        title={`${entries.length} customer orders`}
         description="Review order details and keep every delivery moving through the fulfillment pipeline."
       />
       <section className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatCard
           icon={PackageCheck}
           label="All orders"
-          value={orders.length}
+          value={entries.length}
           detail="Across all statuses"
         />
         <StatCard
@@ -429,7 +430,7 @@ export default function OrdersPage({
             <span
               className={`rounded-full px-1.5 py-0.5 text-[7px] ${statusFilter === status ? 'bg-white/15' : 'bg-slate-100'}`}
             >
-              {status === 'All' ? orders.length : statusCounts[status] || 0}
+              {status === 'All' ? entries.length : statusCounts[status] || 0}
             </span>
           </button>
         ))}
