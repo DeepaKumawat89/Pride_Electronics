@@ -174,7 +174,7 @@ const paymentNoticeForError = (error) => {
   const code = String(error?.code || '').toLowerCase()
   const message = String(error?.message || '').toLowerCase()
 
-  if (includesAny(message, ['expired', 'cancelled', 'canceled'])) {
+  if (includesAny(message, ['cancelled', 'canceled'])) {
     return { tone: 'amber', heading: 'Payment not completed', description: "You can try again whenever you're ready." }
   }
   if (message.includes('browser could not be verified')) {

@@ -112,6 +112,7 @@ async function applyVerifiedCashfreePayment({
       paymentDate: successful && !alreadyPaid ? paymentDate : order.paymentDate || null,
       transactionId: !alreadyPaid ? paymentId : order.transactionId || '',
       paymentMethodDetail: payment.payment_group || order.paymentMethodDetail || '',
+      ...(successful ? { cashfreeOrderStatus: 'PAID' } : {}),
       ...(!alreadyPaid && ['USER_DROPPED', 'CANCELLED'].includes(paymentStatus) ? {
         paymentExpiresAt: now,
       } : {}),

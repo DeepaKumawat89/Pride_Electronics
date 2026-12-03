@@ -11,6 +11,7 @@ const {
   getCashfreePayments,
 } = require('./cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
+const { resolveAbandonedCashfreeOrder } = require('./cashfree-abandonment')
 const CASHFREE_RETURN_URL = 'https://pridecircuit.in/order-success?order_id={order_id}'
 const retryablePaymentStatuses = new Set(['FAILED', 'USER_DROPPED', 'CANCELLED'])
 
@@ -56,11 +57,19 @@ async function createCashfreePaymentOrder({ order, uid, authUser }) {
   }
 
   const savedExpiry = Date.parse(order.paymentExpiresAt || '')
-  const orderExpiryTime = Number.isFinite(savedExpiry)
-    ? new Date(savedExpiry).toISOString()
-    : new Date(Date.now() + 30 * 60 * 1000).toISOString()
-  if (Date.parse(orderExpiryTime) <= Date.now()) {
-    throw new Error('This Cashfree payment session has expired. Check payment status before starting a new order.')
+  if (!Number.isFinite(savedExpiry)) {
+    throw new Error('This Cashfree order has an invalid payment expiry.')
+  }
+  const orderExpiryTime = new Date(savedExpiry).toISOString()
+  if (savedExpiry <= Date.now()) {
+    const resolution = await resolveAbandonedCashfreeOrder({
+      orderReference,
+      order,
+      expectedUserId: uid,
+      terminateActive: true,
+      expired: true,
+    })
+    return { order: resolution.order || { ...order, id: orderReference.id } }
   }
   const existingProviderOrderId = await db.runTransaction(async (transaction) => {
     const currentOrder = await transaction.get(orderReference)
@@ -137,6 +146,16 @@ async function createCashfreePaymentOrder({ order, uid, authUser }) {
     })
     throw new Error('Cashfree could not start this payment. Your order is saved as pending; retry checkout or contact support.')
   }
+  const confirmedExpiry = Date.parse(result.order_expiry_time || '')
+  if (!Number.isFinite(confirmedExpiry)) {
+    throw new Error('Cashfree did not confirm the payment expiry time.')
+  }
+  const paymentExpiresAt = new Date(confirmedExpiry).toISOString()
+  if (
+    confirmedExpiry > savedExpiry + 5 * 1000
+  ) {
+    throw new Error('Cashfree returned an unexpected payment expiry time.')
+  }
 
   await db.runTransaction(async (transaction) => {
     const currentOrder = await transaction.get(orderReference)
@@ -146,13 +165,19 @@ async function createCashfreePaymentOrder({ order, uid, authUser }) {
     }
     transaction.update(orderReference, {
       cashfreeOrderStatus: result.order_status || 'ACTIVE',
-      paymentExpiresAt: orderExpiryTime,
+      paymentExpiresAt,
       updatedAt: new Date().toISOString(),
     })
   })
 
   return {
-    order: { ...order, cashfreeOrderId, paymentEnvironment: 'Cashfree Production' },
+    order: {
+      ...order,
+      cashfreeOrderId,
+      cashfreeOrderStatus: result.order_status || 'ACTIVE',
+      paymentExpiresAt,
+      paymentEnvironment: 'Cashfree Production',
+    },
     paymentSessionId: result.payment_session_id,
     cashfreeMode: 'production',
   }

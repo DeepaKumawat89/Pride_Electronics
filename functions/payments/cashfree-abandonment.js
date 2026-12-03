@@ -30,7 +30,11 @@ const terminalProviderOrderStatuses = new Set(['TERMINATED', 'EXPIRED'])
 const paidPaymentStatuses = new Set(['paid', 'successful', 'captured'])
 const credentials = { cashfreeClientId, cashfreeClientSecret }
 
-async function cancelVerifiedUnpaidCashfreeOrder(orderReference, expectedUserId) {
+async function cancelVerifiedUnpaidCashfreeOrder(
+  orderReference,
+  expectedUserId,
+  { expired = false, providerOrderStatus = '' } = {},
+) {
   return db.runTransaction(async (transaction) => {
     const orderDocument = await transaction.get(orderReference)
     if (!orderDocument.exists) return null
@@ -97,7 +101,9 @@ async function cancelVerifiedUnpaidCashfreeOrder(orderReference, expectedUserId)
           Number(inventory.stock || 0) - reservedAfter,
         ),
         reference: orderDocument.id,
-        note: 'Abandoned Cashfree payment safely cancelled',
+        note: expired
+          ? 'Expired Cashfree payment safely cancelled'
+          : 'Abandoned Cashfree payment safely cancelled',
         timestamp: now,
         createdAt: now,
         updatedAt: now,
@@ -113,9 +119,10 @@ async function cancelVerifiedUnpaidCashfreeOrder(orderReference, expectedUserId)
     const next = {
       ...order,
       status: 'Cancelled',
-      paymentStatus: 'Cancelled',
+      paymentStatus: expired ? 'Expired' : 'Cancelled',
       paymentException: '',
       inventoryState: 'released',
+      ...(providerOrderStatus ? { cashfreeOrderStatus: providerOrderStatus } : {}),
       updatedAt: now,
       statusHistory: [
         ...(order.statusHistory || []),
@@ -143,6 +150,7 @@ async function resolveAbandonedCashfreeOrder({
   order,
   expectedUserId,
   terminateActive = false,
+  expired = false,
 }) {
   if (order.paymentMethod !== 'Cashfree' || order.status !== 'Pending') {
     return { order: { ...order, id: orderReference.id }, resolved: true }
@@ -151,6 +159,7 @@ async function resolveAbandonedCashfreeOrder({
     const cancelled = await cancelVerifiedUnpaidCashfreeOrder(
       orderReference,
       expectedUserId,
+      { expired },
     )
     return { order: cancelled, resolved: true }
   }
@@ -169,36 +178,45 @@ async function resolveAbandonedCashfreeOrder({
   }
 
   let providerOrder = await getCashfreeOrder(providerOrderId, credentials)
-  let providerOrderStatus = String(providerOrder.order_status || '').toUpperCase()
+  let providerOrderStatus = String(providerOrder?.order_status || '').toUpperCase()
+  if (!providerOrder) {
+    const cancelled = await cancelVerifiedUnpaidCashfreeOrder(
+      orderReference,
+      expectedUserId,
+      { expired, providerOrderStatus: 'NOT_FOUND' },
+    )
+    return { order: cancelled, resolved: true }
+  }
   if (providerOrderStatus === 'ACTIVE' && terminateActive) {
     try {
       await terminateCashfreeOrder(providerOrderId, credentials)
     } catch (error) {
       providerOrder = await getCashfreeOrder(providerOrderId, credentials)
-      providerOrderStatus = String(providerOrder.order_status || '').toUpperCase()
+      providerOrderStatus = String(providerOrder?.order_status || '').toUpperCase()
       if (!terminalProviderOrderStatuses.has(providerOrderStatus)) throw error
     }
     providerOrder = await getCashfreeOrder(providerOrderId, credentials)
-    providerOrderStatus = String(providerOrder.order_status || '').toUpperCase()
-    payments = await getCashfreePayments(providerOrderId, credentials)
-    await reconcilePayments(orderReference, providerOrderId, payments)
-    resolution = cashfreePaymentResolution(payments)
-    if (resolution !== 'unpaid') {
-      const latest = await orderReference.get()
-      return {
-        order: { ...latest.data(), id: latest.id },
-        resolved: resolution === 'paid',
-      }
-    }
+    providerOrderStatus = String(providerOrder?.order_status || '').toUpperCase()
   }
 
   if (!terminalProviderOrderStatuses.has(providerOrderStatus)) {
     const latest = await orderReference.get()
     return { order: { ...latest.data(), id: latest.id }, resolved: false }
   }
+  payments = await getCashfreePayments(providerOrderId, credentials)
+  await reconcilePayments(orderReference, providerOrderId, payments)
+  resolution = cashfreePaymentResolution(payments)
+  if (resolution !== 'unpaid') {
+    const latest = await orderReference.get()
+    return {
+      order: { ...latest.data(), id: latest.id },
+      resolved: resolution === 'paid',
+    }
+  }
   const cancelled = await cancelVerifiedUnpaidCashfreeOrder(
     orderReference,
     expectedUserId,
+    { expired, providerOrderStatus },
   )
   return { order: cancelled, resolved: true }
 }

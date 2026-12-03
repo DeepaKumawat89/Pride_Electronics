@@ -1,5 +1,6 @@
 const CASHFREE_API = 'https://api.cashfree.com/pg'
 const CASHFREE_API_VERSION = '2025-01-01'
+const CASHFREE_ORDER_TTL_MS = 10 * 60 * 1000
 
 const cashfreeHeaders = ({ cashfreeClientId, cashfreeClientSecret, extra = {} }) => ({
   'content-type': 'application/json',
@@ -32,6 +33,7 @@ async function getCashfreeOrder(providerOrderId, credentials) {
     { method: 'GET', headers: cashfreeHeaders(credentials) },
   )
   const result = await response.json().catch(() => null)
+  if (response.status === 404) return null
   if (!response.ok || !result || typeof result !== 'object') {
     console.error('Cashfree order lookup failed', {
       status: response.status,
@@ -103,6 +105,7 @@ async function createCashfreeRefund(providerOrderId, refund, credentials) {
 module.exports = {
   CASHFREE_API,
   CASHFREE_API_VERSION,
+  CASHFREE_ORDER_TTL_MS,
   cashfreeHeaders,
   getCashfreeOrder,
   getCashfreePayments,

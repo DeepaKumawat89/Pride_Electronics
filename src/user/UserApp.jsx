@@ -131,6 +131,7 @@ const PAYMENT_PENDING_MESSAGE =
 const PAYMENT_CHECKING_MESSAGE =
   'We are still checking the payment status. Please wait before trying again.'
 const PAYMENT_RETRY_MESSAGE = "You can try again whenever you're ready."
+const PAYMENT_SESSION_EXPIRED_MESSAGE = 'Payment session expired. Please try again.'
 
 const PRIMARY_BUTTON_CLASS = 'rounded-full bg-[#253329] px-5 py-3 text-xs font-extrabold text-white'
 
@@ -2046,7 +2047,14 @@ export default function UserApp({
       const safelyCancelled =
         String(savedOrder.status || '').toLowerCase() === 'cancelled' &&
         savedOrder.inventoryState === 'released'
-      const message = safelyCancelled ? PAYMENT_RETRY_MESSAGE : PAYMENT_CHECKING_MESSAGE
+      const safelyExpired =
+        safelyCancelled &&
+        String(savedOrder.paymentStatus || '').toLowerCase() === 'expired'
+      const message = safelyExpired
+        ? PAYMENT_SESSION_EXPIRED_MESSAGE
+        : safelyCancelled
+          ? PAYMENT_RETRY_MESSAGE
+          : PAYMENT_CHECKING_MESSAGE
       return {
         ...savedOrder,
         keepCheckoutOpen: true,
@@ -2055,8 +2063,8 @@ export default function UserApp({
         notice: safelyCancelled
           ? {
               tone: 'amber',
-              heading: 'Payment not completed',
-              description: PAYMENT_RETRY_MESSAGE,
+              heading: safelyExpired ? 'Payment session expired' : 'Payment not completed',
+              description: message,
               retrySafe: true,
             }
           : {

@@ -10,23 +10,20 @@ const {
   inventoryForItem,
   syncVariantReservedStock,
   inventoryUpdateFor,
-  indiaOrderMoment,
 } = require('../shared/core')
 const { cashfreeClientId, cashfreeClientSecret } = require('./cashfree-secrets')
 const { getCashfreePayments } = require('./cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
 const { reconcilePendingCashfreeRefunds } = require('./cashfree-refund-service')
-const { loadCouponReservation, releaseCouponReservation } = require('./coupon-reservations')
-const {
-  cashfreePaymentResolution,
-  cashfreePaymentsForReconciliation,
-} = require('./payment-resolution')
+const { cashfreePaymentsForReconciliation } = require('./payment-resolution')
+const { resolveAbandonedCashfreeOrder } = require('./cashfree-abandonment')
 
-async function reconcilePendingCashfreePayments() {
+async function reconcilePendingCashfreeOrders() {
   let cursor = null
+  const now = Date.now()
   for (let batch = 0; batch < 5; batch += 1) {
     let query = db.collection('orders')
-      .where('paymentStatus', '==', 'Pending')
+      .where('status', '==', 'Pending')
       .orderBy(FieldPath.documentId())
       .limit(100)
     if (cursor) query = query.startAfter(cursor)
@@ -34,8 +31,23 @@ async function reconcilePendingCashfreePayments() {
     if (pendingOrders.empty) break
     for (const orderDocument of pendingOrders.docs) {
       const order = orderDocument.data()
-      if (order.paymentMethod !== 'Cashfree' || !order.cashfreeOrderId) continue
+      if (order.paymentMethod !== 'Cashfree') continue
       try {
+        const paymentExpiry = Date.parse(order.paymentExpiresAt || '')
+        if (Number.isFinite(paymentExpiry) && paymentExpiry <= now) {
+          await resolveAbandonedCashfreeOrder({
+            orderReference: orderDocument.ref,
+            order,
+            expectedUserId: order.userId,
+            terminateActive: true,
+            expired: true,
+          })
+          continue
+        }
+        if (
+          !order.cashfreeOrderId ||
+          String(order.paymentStatus || '').toLowerCase() !== 'pending'
+        ) continue
         const payments = await getCashfreePayments(order.cashfreeOrderId, {
           cashfreeClientId,
           cashfreeClientSecret,
@@ -50,7 +62,7 @@ async function reconcilePendingCashfreePayments() {
           })
         }
       } catch (error) {
-        console.error('Pending Cashfree payment reconciliation failed', {
+        console.error('Pending Cashfree order reconciliation failed', {
           orderId: orderDocument.id,
           reason: String(error.message || 'provider_lookup_failed').slice(0, 120),
         })
@@ -185,131 +197,8 @@ async function releaseStockReservation({
   })
 }
 
-async function expirePendingCashfreeOrders() {
-  const expired = await db.collection('orders')
-    .where('status', '==', 'Pending')
-    .where('paymentExpiresAt', '<=', new Date().toISOString())
-    .limit(100)
-    .get()
-  for (const orderSnapshot of expired.docs) {
-    const orderReference = orderSnapshot.ref
-    const initialOrder = orderSnapshot.data()
-    if (
-      initialOrder.paymentMethod === 'Cashfree' &&
-      initialOrder.cashfreeOrderId
-    ) {
-      const payments = await getCashfreePayments(initialOrder.cashfreeOrderId, {
-        cashfreeClientId,
-        cashfreeClientSecret,
-      })
-      const successfulPayments = payments.filter(
-        (payment) => String(payment.payment_status || '').toUpperCase() === 'SUCCESS',
-      )
-      if (successfulPayments.length) {
-        for (const payment of successfulPayments) {
-          await reconcileVerifiedCashfreePayment({
-            orderReference,
-            providerOrderId: initialOrder.cashfreeOrderId,
-            payment,
-          })
-        }
-        continue
-      }
-      if (cashfreePaymentResolution(payments) === 'unresolved') {
-        const createdAtValue = initialOrder.createdAt
-        const fallbackCreatedAt = createdAtValue?.toDate
-          ? createdAtValue.toDate().getTime()
-          : Date.parse(createdAtValue || '')
-        const savedDeadline = Date.parse(initialOrder.paymentReservationDeadline || '')
-        const deadline = Number.isFinite(savedDeadline)
-          ? savedDeadline
-          : (Number.isFinite(fallbackCreatedAt) ? fallbackCreatedAt : Date.now()) + 2 * 60 * 60 * 1000
-        const currentTime = Date.now()
-        const retryAt = currentTime + 15 * 60 * 1000
-        await db.runTransaction(async (transaction) => {
-          const currentDocument = await transaction.get(orderReference)
-          if (!currentDocument.exists) return
-          const currentOrder = currentDocument.data()
-          if (
-            currentOrder.status !== 'Pending' ||
-            currentOrder.inventoryState !== 'reserved' ||
-            ['paid', 'successful', 'captured'].includes(String(currentOrder.paymentStatus || '').toLowerCase())
-          ) return
-          transaction.update(orderReference, {
-            paymentExpiresAt: new Date(deadline > currentTime ? Math.min(retryAt, deadline) : retryAt).toISOString(),
-            ...(deadline <= currentTime ? {
-              paymentException: 'Cashfree payment remains unresolved after the reservation deadline; stock and coupon are held pending provider confirmation.',
-            } : {}),
-            updatedAt: new Date().toISOString(),
-          })
-        })
-        continue
-      }
-    }
-    await db.runTransaction(async (transaction) => {
-      const orderDocument = await transaction.get(orderReference)
-      if (!orderDocument.exists) return
-      const order = orderDocument.data()
-      const couponReservation = await loadCouponReservation(transaction, orderDocument.id)
-      if (
-        order.paymentMethod !== 'Cashfree' ||
-        order.status !== 'Pending' ||
-        order.inventoryState !== 'reserved' ||
-        ['paid', 'successful', 'captured'].includes(String(order.paymentStatus || '').toLowerCase())
-      ) return
-      const items = normalizeOrderItems(order.items)
-      const references = [...new Map(items.map((item) => [item.productId, db.doc(`products/${item.productId}`)])).values()]
-      const documents = await Promise.all(references.map((reference) => transaction.get(reference)))
-      const updates = new Map()
-      const now = new Date().toISOString()
-      items.forEach((item) => {
-        const productDocument = documents.find((document) => document.id === item.productId)
-        if (!productDocument?.exists) return
-        const product = updates.get(productDocument.id) || cleanObject(productDocument.data())
-        const inventory = inventoryForItem(product, item)
-        if (!inventory) return
-        const reservedBefore = Number(inventory.reservedStock || 0)
-        const reservedAfter = Math.max(0, reservedBefore - item.qty)
-        inventory.reservedStock = reservedAfter
-        syncVariantReservedStock(product)
-        updates.set(productDocument.id, product)
-        transaction.create(db.collection('inventoryHistory').doc(), {
-          productId: item.productId,
-          variantId: item.variantId || '',
-          productName: product.name || item.productName || '',
-          action: 'Cashfree payment reservation expired',
-          quantity: item.qty,
-          stockBefore: Number(inventory.stock || 0),
-          stockAfter: Number(inventory.stock || 0),
-          reservedBefore,
-          reservedAfter,
-          availableBefore: Math.max(0, Number(inventory.stock || 0) - reservedBefore),
-          availableAfter: Math.max(0, Number(inventory.stock || 0) - reservedAfter),
-          reference: orderDocument.id,
-          note: 'Unpaid Cashfree order expired after 30 minutes',
-          timestamp: now,
-          createdAt: now,
-          updatedAt: now,
-        })
-      })
-      updates.forEach((product, productId) => transaction.update(
-        db.doc(`products/${productId}`), inventoryUpdateFor(product, now),
-      ))
-      const moment = indiaOrderMoment(now)
-      transaction.update(orderReference, {
-        status: 'Cancelled',
-        paymentStatus: 'Expired',
-        paymentException: '',
-        inventoryState: 'released',
-        updatedAt: now,
-        statusHistory: [...(order.statusHistory || []), { status: 'Cancelled', ...moment }],
-      })
-      releaseCouponReservation(transaction, couponReservation, now)
-    })
-  }
-}
-
 async function releaseExpiredStockReservationsHandler() {
+  await reconcilePendingCashfreeOrders()
   const cleanupStartedAt = Timestamp.now()
   let cursor = null
   let attempted = 0
@@ -345,12 +234,10 @@ async function releaseExpiredStockReservationsHandler() {
     })
     throw new Error('Expired reservation cleanup was only partially successful.')
   }
-  await reconcilePendingCashfreePayments()
-  await expirePendingCashfreeOrders()
   await reconcilePendingCashfreeRefunds()
 }
 
 module.exports = {
-  reconcilePendingCashfreePayments,
+  reconcilePendingCashfreeOrders,
   releaseExpiredStockReservationsHandler,
 }

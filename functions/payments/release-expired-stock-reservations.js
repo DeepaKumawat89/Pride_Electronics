@@ -6,7 +6,7 @@ const {
 
 const releaseExpiredStockReservations = onSchedule(
   {
-    schedule: 'every 15 minutes',
+    schedule: 'every 5 minutes',
     region,
     timeZone: 'Asia/Kolkata',
     retryCount: 3,

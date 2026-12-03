@@ -28,6 +28,7 @@ const {
 } = require('../shared/core')
 const { couponReservationReferenceForOrder } = require('../payments/coupon-reservations')
 const { resolveAbandonedCashfreeOrder } = require('../payments/cashfree-abandonment')
+const { CASHFREE_ORDER_TTL_MS } = require('../payments/cashfree-api')
 
 async function placeOrderHandler(request) {
   const allowDisabledCustomer = request.allowDisabledCustomer === true
@@ -67,7 +68,7 @@ async function placeOrderHandler(request) {
     : 'cart'
   const orderReference = db.doc(`orders/${uid}_${requestId}`)
   const now = new Date().toISOString()
-  const reservationDeadline = new Date(Date.parse(now) + 2 * 60 * 60 * 1000).toISOString()
+  const paymentExpiresAt = new Date(Date.parse(now) + CASHFREE_ORDER_TTL_MS).toISOString()
 
   const pendingOrders = await db.collection('orders')
     .where('userId', '==', uid)
@@ -495,8 +496,7 @@ async function placeOrderHandler(request) {
       paymentDate: null,
       paymentMethod,
       paymentEnvironment: 'Cashfree Production',
-      paymentExpiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
-      paymentReservationDeadline: reservationDeadline,
+      paymentExpiresAt,
       createdAt: now,
       updatedAt: now,
       statusHistory: [
@@ -516,6 +516,13 @@ async function placeOrderHandler(request) {
     transaction.create(orderReference, cleanObject(order))
     return order
   })
+
+  if (
+    savedOrder.status === 'Cancelled' &&
+    savedOrder.inventoryState === 'released'
+  ) {
+    return { order: savedOrder }
+  }
 
   const { createCashfreePaymentOrder } = require('../payments/cashfree-create-order')
   return createCashfreePaymentOrder({
