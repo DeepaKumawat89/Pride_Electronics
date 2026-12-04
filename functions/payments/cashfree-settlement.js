@@ -17,6 +17,19 @@ const eventReferenceFor = (providerOrderId, paymentId, paymentStatus) =>
   db.doc(`cashfreeWebhookEvents/${createHash('sha256')
     .update(`${providerOrderId}:${paymentId}:${paymentStatus}`).digest('hex')}`)
 
+function paymentStartedOutsideApplicationDeadline(order, payment, now) {
+  const applicationExpiry = Date.parse(order.paymentExpiresAt || '')
+  // Preserve reconciliation for legacy orders created before the application
+  // deadline field was introduced. New Cashfree orders always persist it.
+  if (!Number.isFinite(applicationExpiry)) return false
+  const paymentStartedAt = Date.parse(payment.payment_time || '')
+  if (Number.isFinite(paymentStartedAt)) return paymentStartedAt >= applicationExpiry
+  // A successful payment without a provider initiation time cannot be accepted
+  // after the application deadline because the provider order intentionally has
+  // a short transport margin beyond that deadline.
+  return Date.parse(now) >= applicationExpiry
+}
+
 async function applyVerifiedCashfreePayment({
   orderReference,
   providerOrderId,
@@ -50,20 +63,24 @@ async function applyVerifiedCashfreePayment({
     if (paymentAmountPaise !== Number(order.totalPaise)) {
       throw new Error('Cashfree payment amount does not match the order total.')
     }
+    const successful = paymentStatus === 'SUCCESS'
+    const outsideApplicationDeadline = successful &&
+      paymentStartedOutsideApplicationDeadline(order, payment, now)
     const couponReservationState = await loadCouponReservation(transaction, orderDocument.id)
     if (eventDocument.exists) return {
       order: { ...order, id: orderDocument.id }, duplicateEvent: true,
       requiresRefund: paymentStatus === 'SUCCESS' && (
         order.status === 'Cancelled' || order.inventoryState === 'released' ||
+        outsideApplicationDeadline ||
         (terminalPaidStates.has(String(order.paymentStatus || '').toLowerCase()) && order.transactionId !== paymentId)
       ),
     }
 
     const alreadyPaid = terminalPaidStates.has(String(order.paymentStatus || '').toLowerCase())
-    const successful = paymentStatus === 'SUCCESS'
     const differentSuccessfulPayment = successful && alreadyPaid && order.transactionId !== paymentId
     const lateSuccessfulPayment = successful && (
-      order.status === 'Cancelled' || order.inventoryState === 'released'
+      order.status === 'Cancelled' || order.inventoryState === 'released' ||
+      outsideApplicationDeadline
     )
     const invoiceReference = db.doc(`invoices/${orderDocument.id}`)
     const invoiceDocument = await transaction.get(invoiceReference)
@@ -113,11 +130,10 @@ async function applyVerifiedCashfreePayment({
       transactionId: !alreadyPaid ? paymentId : order.transactionId || '',
       paymentMethodDetail: payment.payment_group || order.paymentMethodDetail || '',
       ...(successful ? { cashfreeOrderStatus: 'PAID' } : {}),
-      ...(!alreadyPaid && ['USER_DROPPED', 'CANCELLED'].includes(paymentStatus) ? {
-        paymentExpiresAt: now,
-      } : {}),
       ...(lateSuccessfulPayment ? {
-        paymentException: 'Payment succeeded after cancellation or stock release; refund reconciliation is required.',
+        paymentException: outsideApplicationDeadline
+          ? 'Payment started after the application deadline; refund reconciliation is required.'
+          : 'Payment succeeded after cancellation or stock release; refund reconciliation is required.',
       } : {}),
       ...(!alreadyPaid && ['FAILED', 'USER_DROPPED', 'CANCELLED'].includes(paymentStatus) ? {
         paymentException: '',
@@ -209,4 +225,8 @@ async function reconcileVerifiedCashfreePayment(args) {
   return result
 }
 
-module.exports = { applyVerifiedCashfreePayment, reconcileVerifiedCashfreePayment }
+module.exports = {
+  applyVerifiedCashfreePayment,
+  paymentStartedOutsideApplicationDeadline,
+  reconcileVerifiedCashfreePayment,
+}

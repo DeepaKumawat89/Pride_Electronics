@@ -27,13 +27,16 @@ const messageFor = (error, fallback) => {
     'functions/already-exists':
       'This request has already been completed.',
     'functions/unavailable':
-      'The service is temporarily unavailable. Check your connection and try again.',
+      backendMessage || 'The service is temporarily unavailable. Check its status before trying again.',
     'functions/deadline-exceeded':
       'The request timed out. Check your connection and try again.',
     'functions/internal':
       'The service is temporarily unavailable. Please try again.',
   }
-  return new Error(messages[error?.code] || backendMessage || fallback)
+  const normalized = new Error(messages[error?.code] || backendMessage || fallback)
+  if (error?.code) normalized.code = error.code
+  if (error?.details && typeof error.details === 'object') normalized.details = error.details
+  return normalized
 }
 
 export async function placeCustomerOrder(order) {

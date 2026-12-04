@@ -25,12 +25,27 @@ async function verifyCashfreePaymentHandler(request) {
   if (order.paymentMethod !== 'Cashfree' || !order.cashfreeOrderId) {
     throw new HttpsError('failed-precondition', 'This order has no Cashfree payment.')
   }
-  const result = await resolveAbandonedCashfreeOrder({
-    orderReference,
-    order,
-    expectedUserId: uid,
-    terminateActive: request.data?.abandon === true,
-  })
+  const applicationExpiry = Date.parse(order.paymentExpiresAt || '')
+  const applicationExpired = Number.isFinite(applicationExpiry) && applicationExpiry <= Date.now()
+  let result
+  try {
+    result = await resolveAbandonedCashfreeOrder({
+      orderReference,
+      order,
+      expectedUserId: uid,
+      terminateActive: request.data?.abandon === true || applicationExpired,
+      expired: applicationExpired,
+    })
+  } catch (error) {
+    console.error('Cashfree payment verification failed', {
+      orderId: orderDocument.id,
+      reason: String(error?.message || 'provider_verification_failed').slice(0, 160),
+    })
+    throw new HttpsError(
+      'unavailable',
+      'Cashfree could not verify this payment yet. Check its status again before retrying.',
+    )
+  }
   const latestOrder = result.order || { ...order, id: orderDocument.id }
   return {
     order: latestOrder,

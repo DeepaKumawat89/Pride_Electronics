@@ -1,6 +1,9 @@
 const CASHFREE_API = 'https://api.cashfree.com/pg'
 const CASHFREE_API_VERSION = '2025-01-01'
-const CASHFREE_ORDER_TTL_MS = 10 * 60 * 1000
+const CASHFREE_APPLICATION_TTL_MS = 15 * 60 * 1000
+// Cashfree requires order expiry to be more than 15 minutes in the future.
+// Keep its immutable provider deadline separate from the application deadline.
+const CASHFREE_PROVIDER_TTL_MS = 16 * 60 * 1000
 
 const cashfreeHeaders = ({ cashfreeClientId, cashfreeClientSecret, extra = {} }) => ({
   'content-type': 'application/json',
@@ -105,7 +108,8 @@ async function createCashfreeRefund(providerOrderId, refund, credentials) {
 module.exports = {
   CASHFREE_API,
   CASHFREE_API_VERSION,
-  CASHFREE_ORDER_TTL_MS,
+  CASHFREE_APPLICATION_TTL_MS,
+  CASHFREE_PROVIDER_TTL_MS,
   cashfreeHeaders,
   getCashfreeOrder,
   getCashfreePayments,

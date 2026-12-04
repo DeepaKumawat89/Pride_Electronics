@@ -173,7 +173,16 @@ const createCheckoutAddress = (user, address = {}) => {
 const paymentNoticeForError = (error) => {
   const code = String(error?.code || '').toLowerCase()
   const message = String(error?.message || '').toLowerCase()
+  const paymentState = String(error?.details?.paymentState || '').toLowerCase()
 
+  if (error?.details?.retrySafe === true || paymentState === 'not-started') {
+    return {
+      tone: 'amber',
+      heading: 'Payment not started',
+      description: 'No payment session was created. You can safely try again.',
+      retrySafe: true,
+    }
+  }
   if (includesAny(message, ['cancelled', 'canceled'])) {
     return { tone: 'amber', heading: 'Payment not completed', description: "You can try again whenever you're ready." }
   }
@@ -1158,9 +1167,22 @@ export default function CheckoutPage({
     if (orderConfirmationAttempt) {
       lockPayment()
       try {
-        await onPlaceOrder(orderConfirmationAttempt)
+        const result = await onPlaceOrder(orderConfirmationAttempt)
+        if (result?.keepCheckoutOpen) {
+          if (result.restartCheckout) {
+            checkoutRequestId.current = createCheckoutRequestId()
+            setOrderConfirmationAttempt(null)
+          }
+          setPaymentNotice(result.notice || { ...VERIFICATION_PENDING_NOTICE })
+          unlockPayment()
+        }
       } catch (error) {
-        setPaymentNotice(paymentNoticeForError(error))
+        const notice = paymentNoticeForError(error)
+        if (notice.retrySafe) {
+          checkoutRequestId.current = createCheckoutRequestId()
+          setOrderConfirmationAttempt(null)
+        }
+        setPaymentNotice(notice)
         unlockPayment()
       }
       return
@@ -1226,9 +1248,15 @@ export default function CheckoutPage({
         unlockPayment()
       }
     } catch (error) {
-      // Remember the attempt so the next click retries it instead of creating a new order.
-      setOrderConfirmationAttempt(selectedCheckout)
-      setPaymentNotice(paymentNoticeForError(error))
+      const notice = paymentNoticeForError(error)
+      if (notice.retrySafe) {
+        checkoutRequestId.current = createCheckoutRequestId()
+        setOrderConfirmationAttempt(null)
+      } else {
+        // Ambiguous failures retry the same immutable order and idempotency key.
+        setOrderConfirmationAttempt(selectedCheckout)
+      }
+      setPaymentNotice(notice)
       unlockPayment()
     }
   }

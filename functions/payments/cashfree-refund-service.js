@@ -13,6 +13,10 @@ const {
   createCashfreeRefund,
   getCashfreeRefund,
 } = require('./cashfree-api')
+const {
+  loadCouponReservation,
+  releaseCouponReservation,
+} = require('./coupon-reservations')
 
 const NONTERMINAL_REFUND_STATUSES = new Set([
   'PENDING', 'PENDING_APPROVAL', 'ONHOLD', 'PROCESSING', 'REQUEST_FAILED',
@@ -172,6 +176,9 @@ async function applyCashfreeRefundStatus({
     const shouldReleaseReservedInventory = isSuccessfulFullPrimaryRefund &&
       order.inventoryState === 'reserved' &&
       PRE_FULFILLMENT_ORDER_STATUSES.has(order.status)
+    const couponReservation = isSuccessfulFullPrimaryRefund
+      ? await loadCouponReservation(transaction, orderDocument.id)
+      : { active: false }
 
     let normalizedItems = []
     let productDocuments = []
@@ -330,6 +337,9 @@ async function applyCashfreeRefundStatus({
           updatedAt: now,
         })
       }
+    }
+    if (couponReservation.active) {
+      releaseCouponReservation(transaction, couponReservation, now)
     }
 
     if (providerStatus === 'SUCCESS' && returnDocument?.exists) {

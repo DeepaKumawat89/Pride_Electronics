@@ -28,7 +28,7 @@ const {
 } = require('../shared/core')
 const { couponReservationReferenceForOrder } = require('../payments/coupon-reservations')
 const { resolveAbandonedCashfreeOrder } = require('../payments/cashfree-abandonment')
-const { CASHFREE_ORDER_TTL_MS } = require('../payments/cashfree-api')
+const { CASHFREE_APPLICATION_TTL_MS } = require('../payments/cashfree-api')
 
 async function placeOrderHandler(request) {
   const allowDisabledCustomer = request.allowDisabledCustomer === true
@@ -68,7 +68,7 @@ async function placeOrderHandler(request) {
     : 'cart'
   const orderReference = db.doc(`orders/${uid}_${requestId}`)
   const now = new Date().toISOString()
-  const paymentExpiresAt = new Date(Date.parse(now) + CASHFREE_ORDER_TTL_MS).toISOString()
+  const paymentExpiresAt = new Date(Date.parse(now) + CASHFREE_APPLICATION_TTL_MS).toISOString()
 
   const pendingOrders = await db.collection('orders')
     .where('userId', '==', uid)

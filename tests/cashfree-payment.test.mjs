@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { createRequire } from 'node:module'
 import Module from 'node:module'
 import { test } from 'node:test'
@@ -108,6 +108,23 @@ function loadRefundService(memory) {
     },
     './cashfree-secrets': {},
     './cashfree-api': {},
+    './coupon-reservations': {
+      loadCouponReservation: async (transaction, orderId) => {
+        const reference = memory.db.doc(`couponReservations/${orderId}`)
+        const snapshot = await transaction.get(reference)
+        const reservation = snapshot.data() || {}
+        return {
+          active: snapshot.exists && reservation.status === 'reserved',
+          reference,
+          reservation,
+        }
+      },
+      releaseCouponReservation: (transaction, state, now) => {
+        if (!state.active) return false
+        transaction.update(state.reference, { status: 'released', releasedAt: now, updatedAt: now })
+        return true
+      },
+    },
   })
 }
 
@@ -394,6 +411,67 @@ test('duplicate verified payment events settle the order only once', async () =>
   assert.equal([...memory.documents.keys()].filter((key) => key.startsWith('cashfreeWebhookEvents/')).length, 1)
 })
 
+test('payment initiated after the application deadline is not fulfilled and requires refund', async () => {
+  const memory = createMemoryFirestore({
+    'orders/order-late': {
+      status: 'Pending',
+      paymentStatus: 'Pending',
+      paymentMethod: 'Cashfree',
+      cashfreeOrderId: 'provider-order-late',
+      paymentExpiresAt: '2026-01-01T12:15:00.000Z',
+      cashfreeOrderExpiresAt: '2026-01-01T12:16:00.000Z',
+      userId: 'user-1',
+      totalPaise: 10000,
+      inventoryState: 'reserved',
+      items: [],
+    },
+  })
+  let couponConfirmed = false
+  const settlement = loadWithMocks('../functions/payments/cashfree-settlement.js', {
+    '../shared/core': {
+      db: memory.db,
+      FieldValue: { increment: (amount) => ({ increment: amount }) },
+      cleanObject: (value) => Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)),
+      indiaOrderMoment: () => ({ date: '2026-01-01', time: '12:15' }),
+      removePurchasedCartItems: (items) => items,
+    },
+    './coupon-reservations': {
+      loadCouponReservation: async () => ({ active: true }),
+      confirmCouponReservation: () => { couponConfirmed = true },
+    },
+  })
+  const args = {
+    orderReference: memory.db.doc('orders/order-late'),
+    providerOrderId: 'provider-order-late',
+    payment: {
+      cf_payment_id: 'cf-pay-late',
+      payment_status: 'SUCCESS',
+      payment_amount: 100,
+      payment_currency: 'INR',
+      payment_time: '2026-01-01T12:15:00.000Z',
+    },
+  }
+  const first = await settlement.applyVerifiedCashfreePayment(args)
+  const duplicate = await settlement.applyVerifiedCashfreePayment(args)
+  const savedOrder = memory.documents.get('orders/order-late')
+  assert.equal(first.requiresRefund, true)
+  assert.equal(duplicate.requiresRefund, true)
+  assert.equal(savedOrder.status, 'Pending')
+  assert.equal(savedOrder.inventoryState, 'reserved')
+  assert.equal(savedOrder.paymentExpiresAt, '2026-01-01T12:15:00.000Z')
+  assert.equal(couponConfirmed, false)
+  assert.match(savedOrder.paymentException, /after the application deadline/)
+})
+
+test('Cashfree application and provider deadlines are fixed at 15 and 16 minutes', () => {
+  const {
+    CASHFREE_APPLICATION_TTL_MS,
+    CASHFREE_PROVIDER_TTL_MS,
+  } = require('../functions/payments/cashfree-api.js')
+  assert.equal(CASHFREE_APPLICATION_TTL_MS, 15 * 60 * 1000)
+  assert.equal(CASHFREE_PROVIDER_TTL_MS, 16 * 60 * 1000)
+})
+
 test('failed verified payment does not confirm the order', async () => {
   const memory = createMemoryFirestore({
     'orders/order-failed': {
@@ -491,11 +569,12 @@ test('customer cancellation refuses to release a pending or unknown Cashfree pay
 
 test('Cashfree create-order retries reuse the exact idempotent request after a lost response', async () => {
   const orderReference = { id: 'user-1_req-order', path: 'orders/user-1_req-order' }
+  const applicationExpiry = new Date(Date.now() + 15 * 60 * 1000).toISOString()
   const orderDocument = {
     status: 'Pending',
     paymentMethod: 'Cashfree',
     cashfreeOrderId: '',
-    paymentExpiresAt: '2099-01-01T00:00:00.000Z',
+    paymentExpiresAt: applicationExpiry,
   }
   const orderDb = {
     doc(path) {
@@ -529,6 +608,7 @@ test('Cashfree create-order retries reuse the exact idempotent request after a l
     './cashfree-api': {
       CASHFREE_API: 'https://api.cashfree.com/pg',
       CASHFREE_API_VERSION: '2026-01-01',
+      CASHFREE_PROVIDER_TTL_MS: 16 * 60 * 1000,
       getCashfreePayments: async () => [],
     },
     './cashfree-settlement': {
@@ -538,7 +618,9 @@ test('Cashfree create-order retries reuse the exact idempotent request after a l
   const requests = []
   const originalFetch = globalThis.fetch
   let call = 0
+  let firstRequestStartedAt = 0
   globalThis.fetch = async (_url, options) => {
+    if (!firstRequestStartedAt) firstRequestStartedAt = Date.now()
     requests.push({ headers: { ...options.headers }, body: JSON.parse(options.body) })
     call += 1
     if (call === 1) throw new Error('mocked response loss')
@@ -549,6 +631,7 @@ test('Cashfree create-order retries reuse the exact idempotent request after a l
         order_id: JSON.parse(options.body).order_id,
         order_status: 'ACTIVE',
         payment_session_id: 'mock-session',
+        order_expiry_time: JSON.parse(options.body).order_expiry_time,
       }),
     }
   }
@@ -570,12 +653,19 @@ test('Cashfree create-order retries reuse the exact idempotent request after a l
     authUser: { displayName: 'Test customer', email: 'test@example.test' },
   }
   try {
-    await assert.rejects(createCashfreePaymentOrder(args), /fetch failed|mocked response loss/)
+    await assert.rejects(createCashfreePaymentOrder(args), /could not be reached/)
     const retry = await createCashfreePaymentOrder(args)
     assert.equal(retry.paymentSessionId, 'mock-session')
     assert.equal(requests.length, 2)
     assert.equal(requests[0].headers['x-idempotency-key'], requests[1].headers['x-idempotency-key'])
     assert.deepEqual(requests[0].body, requests[1].body)
+    assert.equal(orderDocument.paymentExpiresAt, applicationExpiry)
+    assert.equal(orderDocument.cashfreeOrderExpiresAt, requests[0].body.order_expiry_time)
+    assert.ok(Date.parse(orderDocument.cashfreeOrderExpiresAt) > Date.parse(applicationExpiry))
+    assert.ok(Date.parse(orderDocument.cashfreeOrderExpiresAt) >= firstRequestStartedAt + 16 * 60 * 1000 - 1000)
+    assert.ok(Date.parse(orderDocument.cashfreeOrderExpiresAt) <= firstRequestStartedAt + 16 * 60 * 1000 + 1000)
+    assert.equal(orderDocument.cashfreeIdempotencyVersion, 'provider-expiry-v3')
+    assert.equal(orderDocument.cashfreeIdempotencyKey, requests[0].headers['x-idempotency-key'])
     assert.equal(cashfreePaymentsAllowRetry([]), true)
     assert.equal(cashfreePaymentsAllowRetry([{ payment_status: 'FAILED' }]), true)
     assert.equal(cashfreePaymentsAllowRetry([{ payment_status: 'USER_DROPPED' }]), true)
@@ -584,6 +674,112 @@ test('Cashfree create-order retries reuse the exact idempotent request after a l
   } finally {
     globalThis.fetch = originalFetch
   }
+})
+
+test('Cashfree create-order reconciles a pre-v3 attempt before allowing a fresh checkout', async () => {
+  const orderReference = { id: 'user-1_legacy-order', path: 'orders/user-1_legacy-order' }
+  const legacyProviderOrderId = `pc_${createHash('sha256').update(orderReference.id).digest('hex').slice(0, 32)}`
+  const orderDocument = {
+    id: orderReference.id,
+    userId: 'user-1',
+    status: 'Pending',
+    paymentStatus: 'Pending',
+    inventoryState: 'reserved',
+    paymentMethod: 'Cashfree',
+    cashfreeOrderId: legacyProviderOrderId,
+    cashfreeIdempotencyVersion: 'provider-expiry-v2',
+    cashfreeOrderExpiresAt: new Date(Date.now() + 60 * 1000).toISOString(),
+    paymentExpiresAt: new Date(Date.now() + 14 * 60 * 1000).toISOString(),
+    totalPaise: 10000,
+    shippingAddress: { phone: '9876543210' },
+  }
+  let reconciliation = null
+  const db = {
+    doc(path) {
+      if (path === orderReference.path) return orderReference
+      if (path === 'users/user-1') {
+        return { get: async () => ({ data: () => ({ phone: '9876543210' }) }) }
+      }
+      return { id: path.split('/').at(-1), path }
+    },
+    runTransaction: async (callback) => callback({
+      get: async () => ({ exists: true, id: orderReference.id, data: () => ({ ...orderDocument }) }),
+      update: () => {},
+    }),
+  }
+  const { createCashfreePaymentOrder } = loadWithMocks('../functions/payments/cashfree-create-order.js', {
+    '../shared/core': { db },
+    './cashfree-secrets': {
+      cashfreeClientId: {},
+      cashfreeClientSecret: {},
+      cashfreeWebhookUrl: { value: () => 'https://example.test/cashfree-webhook' },
+    },
+    './cashfree-api': {
+      CASHFREE_API: 'https://api.cashfree.com/pg',
+      CASHFREE_API_VERSION: '2026-01-01',
+      CASHFREE_PROVIDER_TTL_MS: 16 * 60 * 1000,
+    },
+    './cashfree-settlement': { reconcileVerifiedCashfreePayment: async () => ({}) },
+    './cashfree-abandonment': {
+      resolveAbandonedCashfreeOrder: async (args) => {
+        reconciliation = args
+        return {
+          resolved: true,
+          order: {
+            ...orderDocument,
+            status: 'Cancelled',
+            paymentStatus: 'Cancelled',
+            inventoryState: 'released',
+          },
+        }
+      },
+    },
+  })
+  const result = await createCashfreePaymentOrder({
+    order: orderDocument,
+    uid: 'user-1',
+    authUser: { displayName: 'Test customer', email: 'test@example.test' },
+  })
+  assert.equal(reconciliation.terminateActive, true)
+  assert.equal(result.order.status, 'Cancelled')
+  assert.equal(result.order.inventoryState, 'released')
+})
+
+test('scheduled reconciliation terminates an expired Cashfree order without a browser', async () => {
+  const order = {
+    userId: 'user-1',
+    status: 'Pending',
+    paymentStatus: 'Pending',
+    paymentMethod: 'Cashfree',
+    cashfreeOrderId: 'provider-expired',
+    paymentExpiresAt: '2020-01-01T00:15:00.000Z',
+  }
+  const orderReference = { id: 'order-expired', path: 'orders/order-expired' }
+  const orderDocument = { id: orderReference.id, ref: orderReference, data: () => order }
+  const query = {
+    where() { return this },
+    orderBy() { return this },
+    limit() { return this },
+    startAfter() { return this },
+    get: async () => ({ empty: false, size: 1, docs: [orderDocument] }),
+  }
+  let reconciliation = null
+  const cleanup = loadWithMocks('../functions/payments/reservation-cleanup.js', {
+    'firebase-admin/firestore': { FieldPath: { documentId: () => '__name__' } },
+    '../shared/core': { db: { collection: () => query } },
+    './cashfree-secrets': {},
+    './cashfree-api': {},
+    './cashfree-settlement': {},
+    './cashfree-refund-service': { reconcilePendingCashfreeRefunds: async () => {} },
+    './payment-resolution': { cashfreePaymentsForReconciliation: () => [] },
+    './cashfree-abandonment': {
+      resolveAbandonedCashfreeOrder: async (args) => { reconciliation = args },
+    },
+  })
+  await cleanup.reconcilePendingCashfreeOrders()
+  assert.equal(reconciliation.orderReference, orderReference)
+  assert.equal(reconciliation.terminateActive, true)
+  assert.equal(reconciliation.expired, true)
 })
 
 test('failed or unknown payment statuses keep stock and coupon reservations held', () => {
@@ -639,6 +835,10 @@ test('Cashfree refund retries reconcile provider state before creating a second 
   let createRequest = null
   const refunds = loadWithMocks('../functions/payments/cashfree-refund-service.js', {
     '../shared/core': { db: memory.db, indiaOrderMoment: () => ({ date: '2026-01-01', time: '12:00' }) },
+    './coupon-reservations': {
+      loadCouponReservation: async () => ({ active: false }),
+      releaseCouponReservation: () => false,
+    },
     './cashfree-secrets': {
       cashfreeClientId: { value: () => 'mock-id' },
       cashfreeClientSecret: { value: () => 'mock-secret' },
@@ -721,7 +921,7 @@ test('a full pre-shipment refund releases reserved inventory exactly once', asyn
       status: 'Processing',
     },
     'orders/order-inventory': {
-      status: 'Confirmed',
+      status: 'Pending',
       paymentStatus: 'Refund Pending',
       transactionId: 'cf-pay-inventory',
       totalPaise: 10000,
@@ -733,6 +933,11 @@ test('a full pre-shipment refund releases reserved inventory exactly once', asyn
       sku: 'PC-TEST',
       stock: 10,
       reservedStock: 2,
+    },
+    'couponReservations/order-inventory': {
+      status: 'reserved',
+      couponId: 'coupon-1',
+      userId: 'user-1',
     },
     'couponUsages/coupon-1_user-1': { count: 1, reservedCount: 0 },
   })
@@ -757,6 +962,7 @@ test('a full pre-shipment refund releases reserved inventory exactly once', asyn
     [...memory.documents.keys()].filter((key) => key.startsWith('inventoryHistory/')).length,
     1,
   )
+  assert.equal(memory.documents.get('couponReservations/order-inventory').status, 'released')
 })
 
 test('partial and post-shipment refunds do not release or restore inventory', async () => {
@@ -906,6 +1112,10 @@ test('Cashfree refund reconciliation cannot regress a successful refund to faile
   })
   const refunds = loadWithMocks('../functions/payments/cashfree-refund-service.js', {
     '../shared/core': { db: memory.db, indiaOrderMoment: () => ({ date: '2026-01-01', time: '12:00' }) },
+    './coupon-reservations': {
+      loadCouponReservation: async () => ({ active: false }),
+      releaseCouponReservation: () => false,
+    },
     './cashfree-secrets': {},
     './cashfree-api': {},
   })
