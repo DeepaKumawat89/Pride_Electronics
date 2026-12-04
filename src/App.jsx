@@ -2345,10 +2345,7 @@ function App() {
 
   const updateReturnPolicyDefaults = async (defaults) => {
     const normalizedDefaults = normalizeReturnPolicyDefaults(defaults)
-    await Promise.all([
-      saveSetting('admin', { returnPolicyDefaults: normalizedDefaults }),
-      saveSetting('storefront', { returnPolicyDefaults: normalizedDefaults }),
-    ])
+    await saveSetting('storefront', { returnPolicyDefaults: normalizedDefaults })
     setAdminSettings((current) => ({
       ...current,
       returnPolicyDefaults: normalizedDefaults,

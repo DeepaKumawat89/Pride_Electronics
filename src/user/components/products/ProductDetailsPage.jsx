@@ -26,7 +26,10 @@ import StorefrontImage from '../common/StorefrontImage'
 import ProductReviews from './ProductReviews'
 import BackButton from '../common/BackButton'
 import { getDisplaySpecifications } from '../../../utils/productSpecifications'
-import { getProductReturnPolicyDisplay } from '../../../utils/productReturnPolicy'
+import {
+  applyReturnPolicyDefaults,
+  getProductReturnPolicyDisplay,
+} from '../../../utils/productReturnPolicy'
 import {
   getProductVariants,
   productForVariant,
@@ -652,6 +655,7 @@ export default function ProductDetailsPage({
   onBuyNow,
   onViewProduct,
   onViewAllReviews,
+  returnPolicyDefaults = {},
 }) {
   const [activeImageIndex, setActiveImageIndex] = useState(
     () => getCachedSelection(product.id)?.activeImageIndex || 0,
@@ -742,8 +746,14 @@ export default function ProductDetailsPage({
     [displayProduct],
   )
   const returnPolicy = useMemo(
-    () => getProductReturnPolicyDisplay(displayProduct.returnPolicy),
-    [displayProduct],
+    () => getProductReturnPolicyDisplay(
+      applyReturnPolicyDefaults(
+        displayProduct.returnPolicy,
+        returnPolicyDefaults,
+      ),
+      returnPolicyDefaults,
+    ),
+    [displayProduct, returnPolicyDefaults],
   )
   const displaySpecifications = useMemo(
     () => getDisplaySpecifications(displayProduct),

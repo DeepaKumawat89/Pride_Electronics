@@ -2374,6 +2374,7 @@ export default function UserApp({
           onViewAllReviews={navigateToReviews}
           shippingSettings={shippingSettings}
           taxSettings={invoiceSettings.tax}
+          returnPolicyDefaults={adminSettings.returnPolicyDefaults}
           reviews={selectedProductReviews}
         />
       )

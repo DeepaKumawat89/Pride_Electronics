@@ -50,7 +50,7 @@ import {
 } from '../../utils/productSku'
 import {
   CUSTOMER_RIGHTS_NOTICE,
-  getDefaultReturnPolicyConditions,
+  getReturnPolicyDefinition,
   RETURN_POLICY_OPTIONS,
   RETURN_POLICY_TYPES,
 } from '../../utils/productReturnPolicy'
@@ -100,7 +100,8 @@ const BLANK_PRODUCT = {
   dimensions: '',
   deliveryInformation: '',
   returnPolicyType: RETURN_POLICY_TYPES.RETURN,
-  returnPolicyDays: 7,
+  useCustomReturnPolicyConditions: false,
+  customReturnPolicyConditions: '',
 }
 
 const INPUT_CLASS = 'h-12 w-full rounded-2xl border border-slate-200 bg-white px-4 text-xs outline-none transition'
@@ -159,6 +160,21 @@ const convertProductToGstExclusive = (product = {}) => {
   return convertedProduct
 }
 
+const getReturnPolicyStorageValue = (policy, useCustomConditionsOverride) => {
+  const type = typeof policy === 'string' ? policy : policy?.type
+  if (!RETURN_POLICY_OPTIONS.some((option) => option.value === type)) return undefined
+  const isPolicyMap = policy && typeof policy === 'object' && !Array.isArray(policy)
+  const customConditions = isPolicyMap
+    ? String(policy.customConditions ?? policy.conditions ?? '').trim().slice(0, 2000)
+    : ''
+  const useCustomConditions = typeof useCustomConditionsOverride === 'boolean'
+    ? useCustomConditionsOverride
+    : isPolicyMap && policy.useCustomConditions === true
+  return customConditions
+    ? { type, conditions: customConditions, useCustomConditions }
+    : type
+}
+
 const createDuplicateProduct = (product) => {
   const duplicate = {
     ...convertProductToGstExclusive(product),
@@ -172,11 +188,10 @@ const createDuplicateProduct = (product) => {
     featured: false,
     enabled: false,
   }
-  if (
-    !duplicate.returnPolicy ||
-    typeof duplicate.returnPolicy !== 'object' ||
-    !RETURN_POLICY_OPTIONS.some((option) => option.value === duplicate.returnPolicy.type)
-  ) {
+  const returnPolicy = getReturnPolicyStorageValue(duplicate.returnPolicy, false)
+  if (returnPolicy) {
+    duplicate.returnPolicy = returnPolicy
+  } else {
     delete duplicate.returnPolicy
   }
   return duplicate
@@ -246,13 +261,13 @@ const validateProductForm = ({
   if (!RETURN_POLICY_OPTIONS.some((option) => option.value === form.returnPolicyType)) {
     errors.returnPolicyType = 'Select a valid return or replacement policy.'
   }
-  if (
-    form.returnPolicyType !== RETURN_POLICY_TYPES.NON_RETURNABLE &&
-    (!Number.isInteger(Number(form.returnPolicyDays)) ||
-      Number(form.returnPolicyDays) < 1 ||
-      Number(form.returnPolicyDays) > 365)
-  ) {
-    errors.returnPolicyDays = 'Enter a policy period between 1 and 365 days.'
+  if (form.useCustomReturnPolicyConditions) {
+    const conditions = form.customReturnPolicyConditions.trim()
+    if (!conditions) {
+      errors.customReturnPolicyConditions = 'Enter the custom policy conditions.'
+    } else if (conditions.length > 2000) {
+      errors.customReturnPolicyConditions = 'Use no more than 2,000 characters.'
+    }
   }
   const totalImages = selectedImages.length + existingImages.length
   if (totalImages < MIN_PRODUCT_IMAGES) errors.images = 'Select at least one product image.'
@@ -902,6 +917,7 @@ export default function ProductsPage({
         setForm((current) => {
           const restored = { ...current, ...draft.form }
           delete restored.returnPolicyConditions
+          delete restored.returnPolicyDays
           return restored
         })
         setSelectedImages(draft.files)
@@ -921,10 +937,18 @@ export default function ProductsPage({
       const normalizedProduct = normalizeProductTaxonomy(product, managedCategories, managedSubcategories)
       const exclusiveProduct = convertProductToGstExclusive(normalizedProduct)
       const storedReturnPolicy = product.returnPolicy
-      const returnPolicyType =
-        typeof storedReturnPolicy === 'object' && storedReturnPolicy?.type
-          ? storedReturnPolicy.type
-          : BLANK_PRODUCT.returnPolicyType
+      const savedReturnPolicyType = typeof storedReturnPolicy === 'string'
+        ? storedReturnPolicy
+        : storedReturnPolicy?.type
+      const returnPolicyType = RETURN_POLICY_OPTIONS.some(
+        (option) => option.value === savedReturnPolicyType,
+      )
+        ? savedReturnPolicyType
+        : BLANK_PRODUCT.returnPolicyType
+      const useCustomReturnPolicyConditions = Boolean(
+        storedReturnPolicy && typeof storedReturnPolicy === 'object' &&
+        storedReturnPolicy.useCustomConditions === true,
+      )
       clearImageSelection()
       setEditingProduct(product)
       setExistingImages(buildExistingImages(product))
@@ -932,9 +956,10 @@ export default function ProductsPage({
         ...BLANK_PRODUCT,
         ...exclusiveProduct,
         returnPolicyType,
-        returnPolicyDays: returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE
-          ? 0
-          : storedReturnPolicy?.days ?? BLANK_PRODUCT.returnPolicyDays,
+        useCustomReturnPolicyConditions,
+        customReturnPolicyConditions: String(
+          storedReturnPolicy?.customConditions ?? storedReturnPolicy?.conditions ?? '',
+        ),
         price: exclusiveProduct.price || '',
         enableBulkPricing: Boolean(product.enableBulkPricing),
         pricingTiers: Array.isArray(product.pricingTiers)
@@ -1017,12 +1042,13 @@ export default function ProductsPage({
       enableBulkPricing: Boolean(form.enableBulkPricing),
       pricingTiers: form.enableBulkPricing ? normalizePricingTiers(form.pricingTiers) : [],
       taxRate: Number(form.taxRate),
-      returnPolicy: {
-        type: form.returnPolicyType,
-        days: form.returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE ? 0 : Number(form.returnPolicyDays),
-        conditions: getDefaultReturnPolicyConditions(returnPolicyDefaults, form.returnPolicyType),
-        customerRights: editingProduct?.returnPolicy?.customerRights || CUSTOMER_RIGHTS_NOTICE,
-      },
+      returnPolicy: form.customReturnPolicyConditions.trim()
+        ? {
+            type: form.returnPolicyType,
+            conditions: form.customReturnPolicyConditions.trim(),
+            useCustomConditions: form.useCustomReturnPolicyConditions,
+          }
+        : form.returnPolicyType,
       rating: editingProduct?.rating ?? 0,
       reviewsCount: editingProduct?.reviewsCount ?? 0,
       // New SKUs are derived from taxonomy and get their global, transaction-safe
@@ -1041,9 +1067,10 @@ export default function ProductsPage({
       featured: editingProduct?.featured ?? true,
       enabled: form.enabled !== false,
     }
-    // Form-only fields; the saved shape uses `returnPolicy` instead.
+    // Form-only fields; Firestore stores the type or the minimal custom map.
     delete nextProduct.returnPolicyType
-    delete nextProduct.returnPolicyDays
+    delete nextProduct.useCustomReturnPolicyConditions
+    delete nextProduct.customReturnPolicyConditions
     delete nextProduct.originalPrice
     delete nextProduct.discount
 
@@ -1093,7 +1120,11 @@ export default function ProductsPage({
     async (product) => {
       setSaveError('')
       try {
-        await onUpdateProduct({ ...product, enabled: product.enabled === false })
+        await onUpdateProduct({
+          ...product,
+          returnPolicy: getReturnPolicyStorageValue(product.returnPolicy),
+          enabled: product.enabled === false,
+        })
       } catch (error) {
         setSaveError(error?.message || 'Unable to update the product.')
       }
@@ -1180,7 +1211,10 @@ export default function ProductsPage({
     )
   }
 
-  const isNonReturnable = form.returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE
+  const selectedReturnPolicy = getReturnPolicyDefinition(
+    returnPolicyDefaults,
+    form.returnPolicyType,
+  )
 
   return (
     <div className="space-y-6">
@@ -1473,9 +1507,6 @@ export default function ProductsPage({
                 onChange={(returnPolicyType) => setForm((current) => ({
                   ...current,
                   returnPolicyType,
-                  returnPolicyDays: returnPolicyType === RETURN_POLICY_TYPES.NON_RETURNABLE
-                    ? 0
-                    : current.returnPolicyDays || 7,
                 }))}
                 options={RETURN_POLICY_OPTIONS}
                 required
@@ -1483,22 +1514,74 @@ export default function ProductsPage({
                 buttonClassName={INPUT_CLASS}
               />
             </FormField>
-            <FormField label="Applicable period (days)" required={!isNonReturnable} error={formErrors.returnPolicyDays}>
-              <input
-                type="number"
-                min="1"
-                max="365"
-                step="1"
-                disabled={isNonReturnable}
-                {...field('returnPolicyDays')}
-                className={INPUT_CLASS}
-              />
-            </FormField>
-            <FormField label="Central policy conditions" wide>
-              <div className="min-h-20 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
-                {getDefaultReturnPolicyConditions(returnPolicyDefaults, form.returnPolicyType)}
+            <FormField label="Policy conditions" error={formErrors.customReturnPolicyConditions} wide>
+              <label className="flex cursor-pointer items-start gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-xs font-bold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={form.useCustomReturnPolicyConditions}
+                  onChange={(event) => {
+                    const useCustomReturnPolicyConditions = event.target.checked
+                    setForm((current) => ({
+                      ...current,
+                      useCustomReturnPolicyConditions,
+                      customReturnPolicyConditions: useCustomReturnPolicyConditions &&
+                        !current.customReturnPolicyConditions
+                        ? selectedReturnPolicy.conditions
+                        : current.customReturnPolicyConditions,
+                    }))
+                    setFormErrors((current) => {
+                      const next = { ...current }
+                      delete next.customReturnPolicyConditions
+                      return next
+                    })
+                  }}
+                  className="mt-0.5 size-4 shrink-0 accent-[#397a4a]"
+                />
+                <span>
+                  Use Custom Conditions
+                  <span className="mt-1 block text-[9px] font-semibold leading-4 text-slate-400">
+                    This changes the descriptive conditions only. The selected policy type,
+                    eligibility period and applicable consumer rights still apply.
+                  </span>
+                </span>
+              </label>
+              {form.useCustomReturnPolicyConditions ? (
+                <textarea
+                  required
+                  maxLength={2000}
+                  value={form.customReturnPolicyConditions}
+                  onChange={(event) => {
+                    setForm((current) => ({
+                      ...current,
+                      customReturnPolicyConditions: event.target.value,
+                    }))
+                    setFormErrors((current) => {
+                      const next = { ...current }
+                      delete next.customReturnPolicyConditions
+                      return next
+                    })
+                  }}
+                  className={`${INPUT_CLASS} mt-3 min-h-28 py-3`}
+                  aria-label="Custom return or replacement policy conditions"
+                />
+              ) : (
+                <div className="mt-3 min-h-20 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
+                  {selectedReturnPolicy.conditions}
+                </div>
+              )}
+              <div className="mt-3 min-h-20 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs leading-5 text-slate-600">
+                {selectedReturnPolicy.days > 0 && (
+                  <strong className="mb-1 block text-slate-800">
+                    Eligible for {selectedReturnPolicy.days} days
+                  </strong>
+                )}
+                {CUSTOMER_RIGHTS_NOTICE}
               </div>
-              <span className="mt-1.5 block text-[8px] font-bold text-slate-400">Managed centrally in Admin Settings. {CUSTOMER_RIGHTS_NOTICE}</span>
+              <span className="mt-1.5 block text-[8px] font-bold text-slate-400">
+                {form.useCustomReturnPolicyConditions
+                  ? 'Custom conditions are stored on this product. Eligibility and consumer rights cannot be overridden.'
+                  : 'Conditions and eligibility are managed centrally in Admin Settings.'}
+              </span>
             </FormField>
 
             <button

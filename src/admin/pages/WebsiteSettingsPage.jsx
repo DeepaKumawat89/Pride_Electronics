@@ -98,15 +98,27 @@ export default function WebsiteSettingsPage({
 
   const savePolicyDefaults = async () => {
     const trimmedDefaults = Object.fromEntries(
-      POLICY_FIELDS.map(({ type }) => [type, String(policyForm[type] || '').trim()]),
+      POLICY_FIELDS.map(({ type }) => [type, {
+        days: type === RETURN_POLICY_TYPES.NON_RETURNABLE
+          ? 0
+          : Number(policyForm[type]?.days),
+        conditions: String(policyForm[type]?.conditions || '').trim(),
+      }]),
     )
     const invalidField = POLICY_FIELDS.find(
-      ({ type }) => !trimmedDefaults[type] || trimmedDefaults[type].length > 2000,
+      ({ type }) =>
+        !trimmedDefaults[type].conditions ||
+        trimmedDefaults[type].conditions.length > 2000 ||
+        (type !== RETURN_POLICY_TYPES.NON_RETURNABLE && (
+          !Number.isInteger(trimmedDefaults[type].days) ||
+          trimmedDefaults[type].days < 1 ||
+          trimmedDefaults[type].days > 365
+        )),
     )
     if (invalidField) {
       setPolicyFeedback({
         tone: 'error',
-        text: `${invalidField.label} conditions are required and must be 2,000 characters or fewer.`,
+        text: `${invalidField.label} requires valid conditions and an eligibility period between 1 and 365 days where applicable.`,
       })
       return
     }
@@ -283,7 +295,9 @@ export default function WebsiteSettingsPage({
                 Return &amp; Replacement Policy
               </h3>
               <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">
-                These conditions apply automatically to every existing and new product according to its selected policy type.
+                Eligibility periods apply to every product of the selected type. Conditions apply
+                automatically unless a product uses custom conditions. Applicable consumer rights
+                remain fixed and cannot be overridden here or on a product.
               </p>
             </div>
           </div>
@@ -294,7 +308,7 @@ export default function WebsiteSettingsPage({
             className="inline-flex h-11 shrink-0 items-center justify-center gap-2 rounded-full bg-[#253329] px-5 text-[10px] font-extrabold text-white transition hover:bg-[#397a4a] disabled:cursor-wait disabled:opacity-60"
           >
             {policySaving ? <LoaderCircle className="animate-spin" size={15} /> : <Save size={15} />}
-            {policySaving ? 'Saving...' : 'Save Policy Conditions'}
+            {policySaving ? 'Saving...' : 'Save Policy Settings'}
           </button>
         </div>
 
@@ -304,19 +318,43 @@ export default function WebsiteSettingsPage({
               <p className="mt-1 text-[9px] font-medium normal-case leading-4 tracking-normal text-slate-400">
                 {field.description}
               </p>
+              {field.type !== RETURN_POLICY_TYPES.NON_RETURNABLE && (
+                <input
+                  type="number"
+                  min="1"
+                  max="365"
+                  step="1"
+                  value={policyForm[field.type]?.days || ''}
+                  onChange={(event) =>
+                    setPolicyForm((current) => ({
+                      ...current,
+                      [field.type]: {
+                        ...current[field.type],
+                        days: event.target.value,
+                      },
+                    }))
+                  }
+                  aria-label={`${field.label} eligibility period in days`}
+                  className={`${settingsInputClass} mt-3`}
+                  placeholder="Eligibility period in days"
+                />
+              )}
               <textarea
-                value={policyForm[field.type] || ''}
+                value={policyForm[field.type]?.conditions || ''}
                 onChange={(event) =>
                   setPolicyForm((current) => ({
                     ...current,
-                    [field.type]: event.target.value,
+                    [field.type]: {
+                      ...current[field.type],
+                      conditions: event.target.value,
+                    },
                   }))
                 }
                 maxLength={2000}
-                className={`${settingsInputClass} h-36 resize-y py-3 leading-5`}
+                className={`${settingsInputClass} mt-3 h-36 resize-y py-3 leading-5`}
               />
               <span className="mt-1 block text-right text-[8px] font-semibold normal-case tracking-normal text-slate-400">
-                {(policyForm[field.type] || '').length} / 2000
+                {(policyForm[field.type]?.conditions || '').length} / 2000
               </span>
             </SettingsField>
           ))}

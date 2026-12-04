@@ -92,6 +92,7 @@ export function Modal({
   maxWidth = 'max-w-3xl',
   inline = false,
   scrollBody = false,
+  footer = null,
 }) {
   if (!open) return null
   if (inline) {
@@ -138,6 +139,11 @@ export function Modal({
             {children}
           </div>
         ) : children}
+        {footer && (
+          <footer className="shrink-0 border-t border-slate-200 bg-[#f7f8f5]/95 px-4 py-4 backdrop-blur-xl sm:px-7">
+            {footer}
+          </footer>
+        )}
       </section>
     </div>
   )

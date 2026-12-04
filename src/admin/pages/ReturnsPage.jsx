@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   CheckCircle2,
   Eye,
@@ -49,6 +49,16 @@ export default function ReturnsPage({
   const [actionError, setActionError] = useState('')
   const [actionBusy, setActionBusy] = useState(false)
   const selectedReturn = returns.find((request) => request.id === selectedId)
+
+  useEffect(() => {
+    if (!selectedReturn) return undefined
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    return () => {
+      document.body.style.overflow = previousOverflow
+    }
+  }, [selectedReturn])
+
   const filtered = useMemo(
     () =>
       returns.filter(
@@ -130,9 +140,24 @@ export default function ReturnsPage({
         </div>
       )}
 
-      <Modal open={Boolean(selectedReturn)} onClose={closeReview} eyebrow="Return review" title={selectedReturn?.id || ''} maxWidth="max-w-3xl">
+      <Modal
+        open={Boolean(selectedReturn)}
+        onClose={closeReview}
+        eyebrow="Return review"
+        title={selectedReturn?.id || ''}
+        maxWidth="h-[100dvh] max-w-6xl sm:h-[94dvh] sm:w-[calc(100vw-2.5rem)]"
+        scrollBody
+        footer={selectedReturn ? (
+          <div className="space-y-3">
+            {actionError && <p className="rounded-2xl bg-red-50 p-3 text-[10px] font-semibold text-red-600">{actionError}</p>}
+            <div className="flex flex-wrap gap-2">
+              <ReturnActions request={selectedReturn} onUpdate={update} pickupEnabled={pickupSettings?.enabled !== false} disabled={actionBusy} />
+            </div>
+          </div>
+        ) : null}
+      >
         {selectedReturn && (
-          <div className="space-y-5 p-5 sm:p-7">
+          <div className="space-y-5 p-4 sm:p-7">
             <div className="grid gap-4 border-b border-slate-200 pb-5 sm:grid-cols-2 lg:grid-cols-4">
               <Detail label="Order ID" value={selectedReturn.orderId} />
               <Detail label="Customer" value={selectedReturn.customer} />
@@ -183,8 +208,6 @@ export default function ReturnsPage({
                 )}
               </section>
             )}
-            {actionError && <p className="rounded-2xl bg-red-50 p-3 text-[10px] font-semibold text-red-600">{actionError}</p>}
-            <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-5"><ReturnActions request={selectedReturn} onUpdate={update} pickupEnabled={pickupSettings?.enabled !== false} disabled={actionBusy} /></div>
           </div>
         )}
       </Modal>

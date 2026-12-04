@@ -9,14 +9,30 @@ const asDate = (value) => {
   return Number.isNaN(candidate.getTime()) ? null : candidate
 }
 
-const returnPolicySnapshotFor = (product = {}, returnPolicyDefaults = {}) => {
+const returnPolicySnapshotFor = (product = {}, returnPolicyDefaults = null) => {
   const source = product.returnPolicy
-  const type = RETURN_POLICY_TYPES.has(source?.type)
-    ? source.type
-    : 'unspecified'
+  const type = typeof source === 'string' && RETURN_POLICY_TYPES.has(source)
+    ? source
+    : RETURN_POLICY_TYPES.has(source?.type)
+      ? source.type
+      : 'unspecified'
+  const usesCentralPolicy = returnPolicyDefaults !== null
+  const configured = returnPolicyDefaults?.[type]
+  const configuredDays = configured && typeof configured === 'object'
+    ? configured.days
+    : undefined
+  const configuredConditions = configured && typeof configured === 'object'
+    ? configured.conditions
+    : configured
+  const customConditions = source && typeof source === 'object'
+    ? String(source.conditions || '').trim().slice(0, 2000)
+    : ''
+  const useCustomConditions = source?.useCustomConditions === true
   const days = type === 'non-returnable' || type === 'unspecified'
     ? 0
-    : Math.max(1, Math.min(365, Math.floor(Number(source?.days) || 0)))
+    : Math.max(1, Math.min(365, Math.floor(Number(
+        usesCentralPolicy ? configuredDays ?? 7 : source?.days ?? 7,
+      ) || 0)))
   const labels = {
     return: 'Return Available',
     replacement: 'Replacement Only',
@@ -28,12 +44,16 @@ const returnPolicySnapshotFor = (product = {}, returnPolicyDefaults = {}) => {
     label: labels[type],
     days,
     conditions: String(
-      (typeof source === 'string'
-        ? source
-        : returnPolicyDefaults[type] || source?.conditions) ||
+      (usesCentralPolicy
+        ? (useCustomConditions && customConditions) || configuredConditions
+        : typeof source === 'string' && !RETURN_POLICY_TYPES.has(source)
+          ? source
+          : source?.conditions) ||
         'Contact Pride Circuit support for eligibility details.',
     ).trim().slice(0, 2000),
-    customerRights: String(source?.customerRights || CUSTOMER_RIGHTS_NOTICE)
+    customerRights: String(
+      usesCentralPolicy ? CUSTOMER_RIGHTS_NOTICE : source?.customerRights || CUSTOMER_RIGHTS_NOTICE,
+    )
       .trim()
       .slice(0, 500),
   }

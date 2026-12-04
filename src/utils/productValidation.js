@@ -124,19 +124,36 @@ export function validateProductForCreate(product = {}) {
     errors.push('GST must be between 0 and 100 with no more than 2 decimal places.')
   }
   const returnPolicy = product.returnPolicy
-  if (returnPolicy && (
-    typeof returnPolicy !== 'object' ||
-    !RETURN_POLICY_VALUES.includes(returnPolicy.type) ||
-    !cleanText(returnPolicy.conditions) ||
-    cleanText(returnPolicy.conditions).length > 2000 ||
-    !cleanText(returnPolicy.customerRights) ||
-    cleanText(returnPolicy.customerRights).length > 500 ||
-    !Number.isInteger(Number(returnPolicy.days)) ||
+  const validPolicyType = typeof returnPolicy === 'string' &&
+    RETURN_POLICY_VALUES.includes(returnPolicy)
+  const validCustomPolicy = returnPolicy && typeof returnPolicy === 'object' &&
+    !Array.isArray(returnPolicy) &&
+    [2, 3].includes(Object.keys(returnPolicy).length) &&
+    Object.keys(returnPolicy).every((key) =>
+      ['type', 'conditions', 'useCustomConditions'].includes(key),
+    ) &&
+    RETURN_POLICY_VALUES.includes(returnPolicy.type) &&
+    Boolean(cleanText(returnPolicy.conditions)) &&
+    cleanText(returnPolicy.conditions).length <= 2000 &&
+    (!Object.hasOwn(returnPolicy, 'useCustomConditions') ||
+      typeof returnPolicy.useCustomConditions === 'boolean')
+  const validLegacyPolicy = returnPolicy && typeof returnPolicy === 'object' &&
+    !Array.isArray(returnPolicy) &&
+    Object.keys(returnPolicy).length === 4 &&
+    Object.keys(returnPolicy).every((key) =>
+      ['type', 'days', 'conditions', 'customerRights'].includes(key),
+    ) &&
+    RETURN_POLICY_VALUES.includes(returnPolicy.type) &&
+    Boolean(cleanText(returnPolicy.conditions)) &&
+    cleanText(returnPolicy.conditions).length <= 2000 &&
+    Boolean(cleanText(returnPolicy.customerRights)) &&
+    cleanText(returnPolicy.customerRights).length <= 500 &&
+    Number.isInteger(Number(returnPolicy.days)) &&
     (returnPolicy.type === 'non-returnable'
-      ? Number(returnPolicy.days) !== 0
-      : Number(returnPolicy.days) < 1 || Number(returnPolicy.days) > 365)
-  )) {
-    errors.push('Select a valid return policy, period, and conditions.')
+      ? Number(returnPolicy.days) === 0
+      : Number(returnPolicy.days) >= 1 && Number(returnPolicy.days) <= 365)
+  if (returnPolicy && !validPolicyType && !validCustomPolicy && !validLegacyPolicy) {
+    errors.push('Select a valid return policy type.')
   }
 
   return errors
