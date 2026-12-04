@@ -13,7 +13,7 @@
 - New and edited catalog products store `returnPolicy` as a bounded map containing `type`, `days`, `conditions`, and `customerRights`.
 - Existing product documents may omit `returnPolicy`; they remain readable and operationally updateable without migration.
 - `orders/{orderId}` is owner/admin readable. Order creation is performed by trusted Cloud Functions, which copy the product policy into each authoritative quoted/order item.
-- Payment intents, stock reservations, and invoice records remain backend-only. The policy snapshot travels inside the existing authoritative quote; it does not affect price, tax, stock, or payment validation.
+- Order reservation state, coupon reservations, and invoice records remain backend-only. The policy snapshot travels inside the existing authoritative quote; it does not affect price, tax, stock, or payment validation.
 
 ## Queries
 

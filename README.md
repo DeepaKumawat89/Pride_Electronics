@@ -38,7 +38,7 @@ cd functions
 
 Runtime collections are `products`, `categories`, `coupons`, `reviews`,
 `orders`, `returns`, `refunds`, `inventoryHistory`, and `users`.
-Backend-only checkout state is stored in `stockReservations`, `paymentIntents`,
+Backend-only checkout state is stored on `orders` and in `couponReservations`
 and `couponUsages`. The legacy `_authPhoneIndex` remains backend-only for
 profile phone-number updates; login uses Firebase email/password or Google
 Authentication directly.

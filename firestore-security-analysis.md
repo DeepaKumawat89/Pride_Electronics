@@ -10,14 +10,14 @@ Target: `projects/ecommerce-78081/databases/(default)` (Standard edition, native
 - Owner/admin reads, trusted backend/admin writes: `orders`, `returns`.
 - Owner/admin reads with no customer writes: `users/{uid}`. The document contains PII, saved addresses/payment aliases, and carts.
 - Admin-only: `refunds`, `inventoryHistory`.
-- Backend-only/default-denied: `paymentIntents`, `stockReservations`, `couponUsages`, `_authPhoneIndex`.
+- Backend-only/default-denied: `couponReservations`, `couponUsages`, Cashfree event records, `_internalJobs`, `_authPhoneIndex`.
 
 Application queries found:
 
 - `reviews where status == Published`.
 - `orders where userId == current uid`.
 - `returns where userId == current uid`.
-- Backend: coupons by `code` with `limit(1)`; expired stock reservations by `status` and `expiresAt` with a limit; coupon usage by `userId`; returns by `orderId` and `userId`; reviews by `productId` and `status`.
+- Backend: coupons by `code` with `limit(1)`; expired pending orders by `status` and `paymentExpiresAt` with a limit; coupon usage by `userId`; returns by `orderId` and `userId`; reviews by `productId` and `status`.
 
 ## Adversarial review
 

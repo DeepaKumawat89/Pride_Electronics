@@ -573,8 +573,8 @@ async function reconcileCashfreeRefundWebhook({
 
 async function reconcilePendingCashfreeRefunds() {
   const pendingStatuses = [
-    'PENDING', 'PENDING_APPROVAL', 'ONHOLD', 'PROCESSING', 'REQUEST_FAILED',
-    'FAILED', 'CANCELLED', 'REJECTED',
+    ...NONTERMINAL_REFUND_STATUSES,
+    ...TERMINAL_REFUND_FAILURES,
   ]
   const cursorReference = db.doc('_internalJobs/cashfreeRefundReconciliation')
   const cursorDocument = await cursorReference.get()

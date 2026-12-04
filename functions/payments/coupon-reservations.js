@@ -29,7 +29,7 @@ async function loadCouponReservation(transaction, orderId) {
 
 function releaseCouponReservation(transaction, reservationState, now) {
   if (!reservationState?.active) return false
-  const { reservation, reservationReference, couponDocument, usageDocument, couponReference, usageReference } = reservationState
+  const { reservationReference, couponDocument, usageDocument, couponReference, usageReference } = reservationState
   if (couponDocument.exists) {
     transaction.update(couponReference, {
       reservedUsageCount: Math.max(0, Number(couponDocument.data().reservedUsageCount || 0) - 1),

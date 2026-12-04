@@ -21,7 +21,8 @@ rules_version = '2';
 // Boolean field, enabled; only custom-claim administrators may create/update it.
 // refunds, inventoryHistory: admin-only operational records.
 // skuCounters/products: admin-only monotonic product SKU sequence allocator.
-// invoices, paymentIntents, stockReservations, couponUsages, _authPhoneIndex:
+// invoices, couponReservations, couponUsages, Cashfree event records,
+// _internalJobs, _authPhoneIndex:
 // trusted-backend-only records (default denied to clients).
 // ===============================================================
 

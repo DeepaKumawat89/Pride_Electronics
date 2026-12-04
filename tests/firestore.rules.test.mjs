@@ -678,12 +678,14 @@ test('non-admin users cannot add an HSN code to legacy products', async () => {
   )
 })
 
-test('payment and backend index collections are inaccessible to customers', async () => {
+test('payment and backend state collections are inaccessible to customers', async () => {
   const database = testEnvironment.authenticatedContext('UID_A').firestore()
   for (const collectionName of [
-    'paymentIntents',
-    'stockReservations',
+    'couponReservations',
     'couponUsages',
+    'cashfreeWebhookEvents',
+    'cashfreeRefundWebhookEvents',
+    '_internalJobs',
     '_authPhoneIndex',
     'invoices',
   ]) {

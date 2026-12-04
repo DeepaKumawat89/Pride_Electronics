@@ -71,8 +71,6 @@ const callableOptions = {
 const PHONE_PATTERN = /^[6-9]\d{9}$/
 const PIN_CODE_PATTERN = /^[1-9]\d{5}$/
 const ORDER_REQUEST_PATTERN = /^[a-zA-Z0-9_-]{8,100}$/
-const STOCK_RESERVATION_CLEANUP_LIMIT = 100
-const STOCK_RESERVATION_CLEANUP_BATCHES = 10
 
 const cleanObject = (value) => JSON.parse(JSON.stringify(value || {}))
 
@@ -208,9 +206,6 @@ const timestampMillis = (value) => {
   const parsed = new Date(value || 0).getTime()
   return Number.isFinite(parsed) ? parsed : 0
 }
-
-const reservationReferenceFor = (uid, requestId) =>
-  db.doc(`stockReservations/${uid}_${requestId}`)
 
 const checkoutError = (error) => {
   if (error?.code === 'product-unavailable') {
@@ -366,8 +361,6 @@ module.exports = {
   PHONE_PATTERN,
   PIN_CODE_PATTERN,
   ORDER_REQUEST_PATTERN,
-  STOCK_RESERVATION_CLEANUP_LIMIT,
-  STOCK_RESERVATION_CLEANUP_BATCHES,
   cleanObject,
   indiaCalendarParts,
   indiaOrderMoment,
@@ -380,7 +373,6 @@ module.exports = {
   syncVariantReservedStock,
   inventoryUpdateFor,
   timestampMillis,
-  reservationReferenceFor,
   checkoutError,
   validateShippingAddress,
   validateActiveCoupon,

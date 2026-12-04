@@ -8,8 +8,8 @@ const {
 } = require('./cashfree-secrets')
 const {
   CASHFREE_API,
-  CASHFREE_API_VERSION,
   CASHFREE_PROVIDER_TTL_MS,
+  cashfreeHeaders,
   getCashfreePayments,
 } = require('./cashfree-api')
 const { reconcileVerifiedCashfreePayment } = require('./cashfree-settlement')
@@ -238,13 +238,13 @@ async function createCashfreePaymentOrder({ order, uid, authUser }) {
   try {
     response = await fetch(`${CASHFREE_API}/orders`, {
       method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-api-version': CASHFREE_API_VERSION,
-        'x-client-id': cashfreeClientId.value(),
-        'x-client-secret': cashfreeClientSecret.value(),
-        'x-idempotency-key': idempotencyKey,
-      },
+      headers: cashfreeHeaders({
+        cashfreeClientId,
+        cashfreeClientSecret,
+        extra: {
+          'x-idempotency-key': idempotencyKey,
+        },
+      }),
       body: JSON.stringify({
         order_id: cashfreeOrderId,
         order_amount: amountPaise / 100,
